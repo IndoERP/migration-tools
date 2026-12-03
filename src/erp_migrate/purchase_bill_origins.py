@@ -20,6 +20,7 @@ class IssuedPurchaseItem:
     quantity: str
     purchase_ref: str | None = None
     purchase_id: int | None = None
+    display_type: str = "product"
 
 
 def restore_purchase_bill_origins(
@@ -61,6 +62,12 @@ def restore_purchase_bill_origins(
     purchase = {}
     for row in items:
         _amount(row.quantity)
+        if row.display_type not in ("product", "line_section", "line_note"):
+            raise MigrationError("Unsupported issued purchase item type")
+        if row.display_type != "product" and (
+            row.purchase_ref is None or not _same_amount(row.quantity, "0")
+        ):
+            raise MigrationError("A purchase layout needs an original source and zero quantity")
         if row.purchase_ref is None and row.purchase_id is None:
             continue
         if (
@@ -139,11 +146,16 @@ def restore_purchase_bill_origins(
         "purchase_source_line_id",
     ]
 
+    layout_ids = {r.target_id for r in items if r.display_type != "product"}
+
     def observed():
         rows = target.records(
             company, "account.move.line", before["invoice_line_ids"], line_fields
         )
-        return {i: r for i, r in rows.items() if r["display_type"] == "product"}
+        return {
+            i: r for i, r in rows.items()
+            if r["display_type"] == "product" or i in layout_ids
+        }
 
     rows = observed()
     if (
@@ -155,6 +167,7 @@ def restore_purchase_bill_origins(
     if set(rows) != set(commercial.values()) or any(
         rows[r.target_id]["move_id"] != document_id
         or rows[r.target_id]["company_id"] != company
+        or rows[r.target_id]["display_type"] != r.display_type
         or not _same_amount(rows[r.target_id]["quantity"], r.quantity)
         for r in items
     ):

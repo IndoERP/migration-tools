@@ -50,7 +50,7 @@ class Target:
 
     def call(self, company, model, method, body, key):
         self.methods.append((method, key))
-        assert body["purchase_line_refs"] == ["sample.order_a", "sample.order_b", ""]
+        self.last_origins = body["purchase_line_refs"]
         self.doc["state"] = "posted"
         for ref, origin in zip(body["item_refs"], body["purchase_line_refs"]):
             self.rows[self.aliases[ref]]["purchase_source_line_id"] = self.aliases.get(
@@ -65,6 +65,7 @@ def run(t, items=ITEMS, **kw):
 def test_mixed_order_items_and_independent_freight_replay_by_original_id():
     target = Target()
     assert run(target) == run(target) == {21: 31, 22: 32, 23: None}
+    assert target.last_origins == ["sample.order_a", "sample.order_b", ""]
     assert len(set(k for m, k in target.methods)) == 2
     assert {m for m, k in target.methods} == {"action_adopt_issued_purchase_items"}
 
@@ -114,3 +115,20 @@ def test_fractional_json_total_survives_native_readback_and_replay():
     # compares their decimal representation, including after a prior committed call.
     target.doc["amount_total"] = 1234.10
     assert run(target) == run(target) == {21: 31, 22: 32, 23: None}
+
+
+def test_exact_layout_source_replays_without_including_unrelated_notes():
+    target = Target()
+    layout = IssuedPurchaseItem("sample.layout", 25, "0", "sample.heading", 33, "line_section")
+    target.rows[25] = dict(target.rows[21], display_type="line_section", quantity="0")
+    target.rows[26] = dict(target.rows[25], display_type="line_note")
+    target.aliases.update({"sample.layout": 25, "sample.heading": 33})
+    target.doc["line_ids"] += [25, 26]
+    target.doc["invoice_line_ids"] += [25, 26]
+    assert run(target, ITEMS + [layout]) == run(target, ITEMS + [layout]) == {
+        21: 31, 22: 32, 23: None, 25: 33,
+    }
+    target.rows[25]["display_type"] = "line_note"
+    with pytest.raises(MigrationError):
+        run(target, ITEMS + [layout])
+    assert len(target.methods) == 2
