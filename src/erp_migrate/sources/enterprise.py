@@ -6,6 +6,7 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import httpx
 from defusedxml import ElementTree
 
+from ..local_http import local_client_options
 from .common import (
     SourceError,
     identifier,
@@ -42,7 +43,7 @@ class EnterpriseSource:
         else:
             raise SourceError("Set token_env or both username_env and password_env")
         return httpx.Client(
-            headers=headers, auth=auth, follow_redirects=False, timeout=60
+            headers=headers, auth=auth, follow_redirects=False, timeout=60, **local_client_options(self.url)
         )
 
     @staticmethod

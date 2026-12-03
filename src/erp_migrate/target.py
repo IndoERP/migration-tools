@@ -13,12 +13,33 @@ from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
+from .local_http import direct_url, loopback_address
 from .mapping import MigrationError
+
+
+class RequestTooLarge(MigrationError):
+    """The server explicitly refused this request body before processing it."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def empty_relation_defaults(raw):
+    if not isinstance(raw, dict):
+        raise MigrationError("target.empty_relation_defaults must be a mapping")
+    result = {}
+    for model, fields in raw.items():
+        if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.]*", model):
+            raise MigrationError("Invalid empty relation default model")
+        if not isinstance(fields, list) or not fields or any(
+            not isinstance(field, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", field)
+            for field in fields
+        ):
+            raise MigrationError("Expected field names in target.empty_relation_defaults")
+        result[model] = frozenset(fields)
+    return result
 
 
 class Target:
@@ -28,23 +49,33 @@ class Target:
         if (
             url.query
             or url.fragment
-            or url.username
-            or url.password
+            or url.username is not None
+            or url.password is not None
             or not url.hostname
         ):
             raise MigrationError(
                 "target.url requires a server URL without credentials or query"
             )
         if url.scheme != "https" and not (
-            url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
+            url.scheme == "http" and loopback_address(url.hostname) is not None
         ):
             raise MigrationError("Use HTTPS for a remote target")
         self.token = os.environ.get(config.get("token_env", ""), "")
         if not self.token:
             raise MigrationError("Missing target token environment variable")
         self.database = config.get("database")
-        self.transport = urllib.request.build_opener(NoRedirect())
+        self.direct_url = direct_url(self.url)
+        self.host = url.netloc if self.direct_url else None
+        handlers = [NoRedirect()]
+        if self.direct_url:
+            handlers.append(urllib.request.ProxyHandler({}))
+        self.transport = urllib.request.build_opener(*handlers)
+        self.preserve_project_stages = config.get("preserve_project_stages", False)
+        if not isinstance(self.preserve_project_stages, bool):
+            raise MigrationError("target.preserve_project_stages must be a boolean")
+        self._project_stages_checked = False
         self.metadata = {}
+        self.empty_defaults = empty_relation_defaults(config.get("empty_relation_defaults", {}))
 
     def call(self, company, model, method, body, key=None, *, assembling_journal=False):
         if not re.fullmatch(r"[a-zA-Z0-9_.]+", model) or not re.fullmatch(
@@ -55,11 +86,42 @@ class Target:
             "Authorization": "Bearer " + self.token,
             "Content-Type": "application/json",
         }
+        if self.host:
+            headers["Host"] = self.host
         if self.database:
             headers["X-ERP-Database"] = self.database
         if key:
             headers["Idempotency-Key"] = str(key)
         context = {"allowed_company_ids": [company], "active_test": False}
+        if method == "load" and model in self.empty_defaults:
+            columns = body.get("fields", [])
+            rows = body.get("data", [])
+            defaults = {
+                column.partition("/")[0] for index, column in enumerate(columns)
+                if column.partition("/")[0] in self.empty_defaults[model]
+                and column.partition("/")[2] in ("", "id", ".id")
+                and any(index < len(row) and row[index] == "" for row in rows)
+            }
+            if defaults:
+                if any("/" in c and c.partition("/")[2] not in ("id", ".id") for c in columns):
+                    raise MigrationError("Empty relation defaults require a flat record import")
+                metadata = self.fields(company, model)
+                if any(metadata.get(field, {}).get("type") != "many2one" for field in defaults):
+                    raise MigrationError("Empty relation defaults require a many2one field")
+                context.update({f"default_{field}": False for field in defaults})
+        if self.preserve_project_stages and (model, method) == ("project.project", "load"):
+            if not self._project_stages_checked:
+                modules = self.call(company, "ir.module.module", "search_read", {
+                    "domain": [["name", "=", "project"], ["state", "=", "installed"]],
+                    "fields": ["latest_version"], "limit": 1,
+                })
+                version = (modules[0].get("latest_version") if isinstance(modules, list)
+                           and len(modules) == 1 and isinstance(modules[0], dict) else None)
+                match = re.match(r"^(\d+)\.(\d+)(?:\.|$)", version or "") if isinstance(version, str) else None
+                if not match or tuple(map(int, match.groups())) < (1, 4):
+                    raise MigrationError("Preserving project stages requires installed Project 1.4 or later")
+                self._project_stages_checked = True
+            context["project_skip_default_stages"] = True
         if assembling_journal:
             fields = body.get("fields", [])
             if (
@@ -74,7 +136,7 @@ class Target:
             context["check_move_validity"] = False
         payload = json.dumps({**body, "context": context}, allow_nan=False).encode()
         request = urllib.request.Request(
-            f"{self.url}/erp/json/2/{model}/{method}", payload, headers
+            f"{self.direct_url or self.url}/erp/json/2/{model}/{method}", payload, headers
         )
         read_only = (model, method) == (
             "ir.config.setting",
@@ -93,6 +155,10 @@ class Target:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 with exc:
+                    if exc.code == 413:
+                        raise RequestTooLarge(
+                            f"Target {model}.{method} refused the request size (HTTP 413)"
+                        ) from None
                     if exc.code == 429 and attempt < 5 and (read_only or key):
                         wait = retry_delay(exc.headers.get("Retry-After"), attempt)
                         if wait <= 30:

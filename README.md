@@ -19,6 +19,10 @@ The output identifies a local directory containing opening journal entries and l
 
 Make a private copy of an example project. Set its target URL, company IDs and cutoff, then provide the credential named by `target.token_env` in the environment. Relative source file paths are resolved from the project directory. The account must be able to read external IDs, inspect metadata and import its authorized models in the selected companies.
 
+For a migration that supplies the original project stages, set `target.preserve_project_stages: true` in the mapping. This uses the request-scoped Project 1.4 option on project loads and preserves the interactive board preference. The target account needs read access to the installed module version.
+
+For flat historical imports, `target.empty_relation_defaults` accepts a mapping such as `{"project.task": ["partner_id"]}`. An explicitly blank many-to-one cell then sends an empty native creation default for that field in the request. Populated cells retain their mapped values. The normal readback checks still apply.
+
 ```sh
 erp-migrate -p migration.yaml inventory
 erp-migrate -p migration.yaml inspect-source res.partner
@@ -34,12 +38,12 @@ Use `status` for local checkpoints and `resume` after an interruption. Preserve 
 
 | Source | Starter |
 | --- | --- |
-| Odoo | Named instance via odoo-rust-mcp, restored PostgreSQL and filestore, or exports. Use the version-specific catalog, contacts, employee directory, trade, inventory, document history and accounting profiles according to installed modules. |
+| Odoo | Named instance via odoo-rust-mcp, restored PostgreSQL and filestore, or exports. Use the version-specific catalog, contacts, employee directory, Odoo 16 payroll, trade, inventory, document history and accounting profiles according to installed modules. |
 | SAP S/4HANA | [Business Partner via OData](examples/sap/api.yaml) and [CSV export](examples/sap/file.yaml) |
 | Oracle Fusion | [Suppliers via REST](examples/oracle/api.yaml) and [CSV export](examples/oracle/file.yaml) |
 | Dynamics 365 F&O | [CustomersV3 via OData](examples/dynamics/api.yaml) and [CSV export](examples/dynamics/file.yaml) |
 
-See [source adapters](docs/sources.md), [project schema and cutover](docs/cutover.md), [sales, purchase and native inventory](docs/trade.md), [enterprise exports](docs/enterprise.md), [Employee migration](docs/employee.md), [cutover acceptance controls](docs/acceptance.md), [verification coverage](docs/coverage.md) and [bundled profiles](src/erp_migrate/profiles). The source model and module inventory determines compatibility on each installation. Treat a similar field name as a candidate for review.
+See [source adapters](docs/sources.md), [project schema and cutover](docs/cutover.md), [sales, purchase and native inventory](docs/trade.md), [enterprise exports](docs/enterprise.md), [Employee migration](docs/employee.md), [payroll history and contracts](docs/payroll.md), [cutover acceptance controls](docs/acceptance.md), [verification coverage](docs/coverage.md) and [bundled profiles](src/erp_migrate/profiles). The source model and module inventory determines compatibility on each installation. Treat a similar field name as a candidate for review.
 
 ## For agents
 

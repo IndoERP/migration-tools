@@ -18,6 +18,14 @@ These checks used synthetic source data and a real PostgreSQL-backed ERPForAll s
 - SAP, Oracle and Dynamics source API adapters have protocol fixture tests. The three synthetic vendor file examples completed dry-run, apply, resume and reconciliation against real ERPForAll. Vendor tenant API verification remains deployment-specific.
 - The Odoo 16 simple-catalog test used Odoo-shaped synthetic CSV. Use the modern catalog profile for versions exposing is_storable and relative UoMs. Its version-specific source metadata must be rehearsed on the customer's export.
 
+- The payroll source projection was exercised read-only across three companies of a customized Odoo 16 installation. The rehearsal validated payslip-to-child membership, archived rules, transferred employees and shared accounting entries. Each company still needs signed-off earnings, withholding and control-total mappings. [Payroll guide](payroll.md)
+
+## Payroll verification
+
+A separately provisioned PostgreSQL-backed ERPForAll target accepted a complete Odoo 16 payroll history from three companies. The second pass loaded zero new records. Final reconciliation checked every imported record and every configured monetary control. A fresh source extraction also matched the original header, salary line, manual input and working-time snapshots. The staging run preserved historical accounting references and used the archive mode for unapproved tax carry-forward.
+
+The synthetic JSON-2 integration separately exercised executable salary structures, Luau rules, category and contract parameters, Indonesian PTKP and BPJS settings, and retained reporting IDs. Direct requests to modify or delete a frozen slip were rejected. [Payroll integration](../tests/test_payroll_live.py) · [Payroll guide](payroll.md)
+
 ## Reproduce the live checks
 
 Provision disposable ERPForAll with demo base, contacts, product, stock, account, account_reporting, sale, purchase, sale_stock, purchase_stock and hr. Create two authorized companies with currencies, a warehouse in the opening company and demo chart/taxes/payment method lines. Give the test principal the accounting, HR, sales, purchase and inventory roles needed for these workflows. Enable multiple locations and lot/serial tracking. Use a company without a published primary stock posting book for the ledger-owned opening-stock scenario.
@@ -42,3 +50,13 @@ python -m pytest -q tests/test_trade_live.py tests/test_trade_native_stock_live.
 ```
 
 For customer sign-off define independent record counts and control totals in each company's project. An integration result above cannot establish coverage for a customer's custom modules, local tax behaviour, source snapshots, or excluded data. [Acceptance controls](acceptance.md) · [Source adapters](sources.md)
+
+For the payroll integration use a disposable database with `hr_payroll_history` and `l10n_id_hr_payroll` installed, and give the test principal Payroll Manager, HR and import access. The test imports frozen history, checks append-only controls and replays a reviewed synthetic rule and contract crosswalk.
+
+```sh
+export ERP_MIGRATE_PAYROLL_TEST_URL=http://127.0.0.1:8069
+export ERP_MIGRATE_PAYROLL_TEST_DB=migration_test
+export ERP_MIGRATE_PAYROLL_TEST_TOKEN="$ERP_TOKEN"
+export ERP_MIGRATE_PAYROLL_TEST_COMPANY=1
+python -m pytest -q tests/test_payroll_live.py
+```

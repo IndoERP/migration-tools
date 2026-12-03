@@ -1,0 +1,54 @@
+version: 1
+extends: builtin:odoo16-payroll
+payroll16: {live: {}}
+entities:
+  payroll_categories:
+    source: payroll16.live_categories
+    model: hr.salary.rule.category
+    key: id
+    company_field: company_id
+    fields: {name: name, code: code}
+  payroll_structures:
+    source: payroll16.live_structures
+    model: hr.payroll.structure
+    key: id
+    company_field: company_id
+    fields: {name: name}
+  payroll_rules:
+    source: payroll16.live_rules
+    model: hr.salary.rule
+    key: id
+    company_field: company_id
+    fields:
+      name: name
+      code: code
+      sequence: sequence
+      structure_id/id: {source: structure, ref: payroll_structures}
+      category_id/id: {source: category, ref: payroll_categories}
+      kind: kind
+      amount: amount
+      formula: formula
+      affects_net: affects_net
+      required_input: required_input
+  payroll_contracts:
+    source: payroll16.live_contracts
+    model: hr.employee.version
+    key: id
+    company_field: company_id
+    fields:
+      name: name
+      employee_id/id: {source: employee, ref: employees}
+      payroll_structure_id/id: {source: structure, ref: payroll_structures}
+      date_start: date_start
+      date_end: date_end
+      wage: wage
+      state: state
+  payroll_contract_values:
+    source: payroll16.live_contract_values
+    model: hr.payroll.contract.parameter
+    key: id
+    company_field: company_id
+    fields:
+      contract_id/id: {source: contract, ref: payroll_contracts}
+      code: code
+      amount: amount

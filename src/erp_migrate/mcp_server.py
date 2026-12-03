@@ -30,7 +30,13 @@ def make_server(
             annotations=ToolAnnotations(
                 readOnlyHint=not writes
                 and operation
-                not in {"prepare-opening", "prepare-trade", "prepare-enterprise"},
+                not in {
+                    "prepare-analytic",
+                    "prepare-opening",
+                    "prepare-trade",
+                    "prepare-enterprise",
+                    "prepare-payroll",
+                },
                 destructiveHint=writes,
             ),
         )

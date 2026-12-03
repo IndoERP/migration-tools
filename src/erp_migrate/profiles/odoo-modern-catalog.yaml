@@ -1,6 +1,6 @@
 # Modern Odoo with explicit is_storable and relative unit hierarchy. Root units only.
 version: 1
-cutover: {simple_catalog: catalog_coverage}
+cutover: {simple_catalog: catalog_coverage, simple_catalog_variants: variants, simple_catalog_templates: catalog}
 entities:
   units:
     source: uom.uom

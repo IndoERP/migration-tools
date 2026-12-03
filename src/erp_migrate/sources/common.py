@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..local_http import loopback_address
+
 NAME = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
 
 
@@ -39,7 +41,7 @@ def service_url(url):
     ):
         raise SourceError("Service URL must contain only scheme, host, port and path")
     if parts.scheme != "https" and not (
-        parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+        parts.scheme == "http" and loopback_address(parts.hostname) is not None
     ):
         raise SourceError("Use HTTPS for remote services")
     return url.rstrip("/")

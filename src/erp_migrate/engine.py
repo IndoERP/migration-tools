@@ -12,7 +12,7 @@ from . import acceptance, hr, mapping
 from .mapping import MigrationError, digest, expression, external_id
 from .sources.common import SourceError
 from .state import State
-from .target import Target, matches
+from .target import RequestTooLarge, Target, matches
 
 
 def open_source(*args):
@@ -408,9 +408,12 @@ def _batch(target, state, c, e, meta, batch, operation):
     ids, records, data, refs = _inspect_batch(target, c, e, meta, batch, deferred)
     pending = []
     checked = []
+    prior_uncertain = set()
     for row in batch:
         xid = row["xid"]
         previous = state.previous(company, xid)
+        if previous and previous["phase"] == "pending":
+            prior_uncertain.add(xid)
         rid = ids.get(xid)
         if previous and previous["target_id"] and rid != previous["target_id"]:
             raise MigrationError(f"{model} ({xid}): target identity changed or missing")
@@ -467,21 +470,42 @@ def _batch(target, state, c, e, meta, batch, operation):
             "loaded": 0,
             "warnings": 0,
         }, records
-    for row, rid in checked:
-        state.note(row, "verified", rid)
+    state.note_many(checked, "verified")
     warnings = 0
     if pending:
         cols = sorted(data[pending[0]["xid"]])
         rows = [[r["xid"], *[data[r["xid"]][col] for col in cols]] for r in pending]
         signature = digest([model, "load", cols, rows])
         key = state.delivery(company, signature)
-        for row in pending:
-            state.note(row, "pending", ids.get(row["xid"]))
-        target_ids, warnings = target.load(company, model, cols, rows, key)
+        state.note_many([(row, ids.get(row["xid"])) for row in pending], "pending")
+        try:
+            target_ids, warnings = target.load(company, model, cols, rows, key)
+        except RequestTooLarge:
+            if not prior_uncertain:
+                state.finish_delivery(company, signature)
+            state.reject_delivery_rows(
+                company, [r["xid"] for r in pending if r["xid"] not in prior_uncertain]
+            )
+            if len(pending) == 1:
+                raise MigrationError(
+                    f"{model} ({pending[0]['xid']}): one source record exceeds the target request size (HTTP 413)"
+                ) from None
+            # Each staged row has its own external identity. Keep aggregated business
+            # documents, which have separate loaders, outside this retry path.
+            middle = len(pending) // 2
+            counts = {"matched": len(checked), "to_load": 0, "loaded": 0, "warnings": 0}
+            for part in (pending[:middle], pending[middle:]):
+                result, _ = _batch(target, state, c, e, meta, part, operation)
+                for name, count in result.items():
+                    counts[name] += count
+            if prior_uncertain:
+                state.finish_delivery(company, signature)
+            return counts, records
         written, readback, data_after, refs_after = _inspect_batch(
             target, c, e, meta, pending
         )
-        for row, rid in zip(pending, target_ids, strict=True):
+        loaded = list(zip(pending, target_ids, strict=True))
+        for row, rid in loaded:
             xid = row["xid"]
             if written.get(xid) != rid or matches(
                 readback[rid], data_after[xid], meta, refs_after
@@ -489,7 +513,7 @@ def _batch(target, state, c, e, meta, batch, operation):
                 raise MigrationError(
                     f"{model} ({xid}): target read-back differs after load"
                 )
-            state.note(row, "loaded", rid)
+        state.note_many(loaded, "loaded")
         state.finish_delivery(company, signature)
     return {
         "matched": len(checked),
@@ -737,6 +761,7 @@ def _run(operation, project, options):
             return {**response, "company": company, "result": result}
         with state.exclusive() if writer else nullcontext():
             source = open_source(config["source"], project.parent)
+            payroll_sources = []
             try:
                 loads = any(
                     e.get("disposition") != "archive"
@@ -762,6 +787,23 @@ def _run(operation, project, options):
                     else source
                     for c in companies
                 }
+                if config.get("cutover", {}).get("legacy_catalog_units"):
+                    from .legacy_units import CatalogUnits
+
+                    sources = {
+                        company: CatalogUnits(adapter, config["source_id"])
+                        for company, adapter in sources.items()
+                    }
+                if "payroll16" in config:
+                    from .payroll import PayrollProjection
+
+                    for c in companies:
+                        co = c["target"]
+                        wrapper = PayrollProjection(
+                            sources[co], c, config["payroll16"], config["source_id"]
+                        )
+                        payroll_sources.append(wrapper)
+                        sources[co] = wrapper
                 reports, meta, schemas = _schema(
                     sources,
                     config,
@@ -837,6 +879,8 @@ def _run(operation, project, options):
                     "stock_replay": stock_replay,
                 }
             finally:
+                for wrapper in payroll_sources:
+                    wrapper.close()
                 if callable(close := getattr(source, "close", None)):
                     close()
     finally:

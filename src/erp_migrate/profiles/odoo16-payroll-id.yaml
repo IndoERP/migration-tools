@@ -1,0 +1,22 @@
+version: 1
+extends: builtin:odoo16-payroll-live
+payroll16: {indonesia_contracts: {}}
+entities:
+  payroll_contracts:
+    fields:
+      id_tax_recipient: id_tax_recipient
+      id_ptkp: id_ptkp
+      id_service_start: id_service_start
+      id_pkwt_start: id_pkwt_start
+      id_employment_end: id_employment_end
+      id_jkn: id_jkn
+      id_jht: id_jht
+      id_jp: id_jp
+      id_jkm: id_jkm
+      id_jkp: id_jkp
+      id_jkk_risk: id_jkk_risk
+      id_minimum_wage: id_minimum_wage
+      id_fixed_allowance: id_fixed_allowance
+      id_payroll_tin: id_payroll_tin
+      id_payroll_kpj: id_payroll_kpj
+      id_payroll_jkn_number: id_payroll_jkn_number

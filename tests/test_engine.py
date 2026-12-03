@@ -7,6 +7,7 @@ import yaml
 
 from erp_migrate import business, engine
 from erp_migrate.mapping import MigrationError
+from erp_migrate.target import RequestTooLarge
 
 
 class Source:
@@ -197,6 +198,83 @@ def test_two_companies_restart_actual_target_and_archive(project, tmp_path):
     server.rows[("test.invoice", rid)]["amount"] = "13"
     with pytest.raises(MigrationError, match="amount"):
         engine.run("reconcile", path)
+
+
+def test_oversized_flat_batches_verify_each_part_and_resume(project, monkeypatch):
+    path, _, source, server = project
+    source.tables["partner"] = [
+        {"id": i, "company": "B", "title": f"Example {i}"} for i in range(1, 9)
+    ]
+    load = server.load
+    stop_once = True
+    keys = {}
+
+    def limited(company, model, columns, rows, key):
+        nonlocal stop_once
+        if model == "res.partner":
+            if len(rows) > 2:
+                raise RequestTooLarge("HTTP 413")
+            label = tuple(row[0] for row in rows)
+            if label in keys:
+                assert keys[label] == key
+            keys[label] = key
+            if len(server.rows) >= 2 and stop_once:
+                stop_once = False
+                raise MigrationError("Disconnected")
+        return load(company, model, columns, rows, key)
+
+    monkeypatch.setattr(server, "load", limited)
+    with pytest.raises(MigrationError, match="Disconnected"):
+        engine.run("apply", path, company=2)
+    assert len(server.rows) == 2
+    engine.run("resume", path, company=2)
+    assert (
+        engine.run("reconcile", path, company=2)["entities"]["2/contacts"]["matched"]
+        == 8
+    )
+    assert len([r for (m, _), r in server.rows.items() if m == "res.partner"]) == 8
+
+
+def test_oversized_single_record_stops_with_its_identity(project, monkeypatch):
+    path, _, source, server = project
+    load = server.load
+
+    def limited(*_args):
+        raise RequestTooLarge("HTTP 413")
+
+    monkeypatch.setattr(server, "load", limited)
+    with pytest.raises(MigrationError, match="res.partner .*one source record.*413"):
+        engine.run("apply", path, company=1)
+    assert not server.rows
+    source.tables["partner"][0]["title"] = "Shorter"
+    monkeypatch.setattr(server, "load", load)
+    engine.run("resume", path, company=1)
+    assert next(iter(server.rows.values()))["name"] == "Shorter"
+
+
+def test_size_refusal_does_not_clear_an_earlier_uncertain_write(project, monkeypatch):
+    path, _, source, server = project
+    load = server.load
+    original = source.tables["partner"][0]["title"]
+    server.disconnect = "before"
+    with pytest.raises(MigrationError, match="Disconnected"):
+        engine.run("apply", path, company=1)
+
+    def limited(*_args):
+        raise RequestTooLarge("HTTP 413")
+
+    monkeypatch.setattr(server, "load", limited)
+    with pytest.raises(MigrationError, match="413"):
+        engine.run("resume", path, company=1)
+    source.tables["partner"][0]["title"] = "Changed after uncertain response"
+    with pytest.raises(
+        MigrationError, match="source changed during an unconfirmed write"
+    ):
+        engine.run("resume", path, company=1)
+    source.tables["partner"][0]["title"] = original
+    monkeypatch.setattr(server, "load", load)
+    engine.run("resume", path, company=1)
+    assert server.loads[0] == server.loads[1]
 
 
 @pytest.mark.parametrize("when", ["before", "after"])
@@ -417,3 +495,36 @@ def test_readonly_operation_does_not_bind_an_unused_company(project):
     path.write_text(yaml.safe_dump(cfg))
     engine.run("apply", path, company=1)
     assert engine.run("archive search", path, company=1)["result"]
+
+
+def test_receipt_group_is_atomic_persistent_and_preserves_known_target_ids(tmp_path):
+    import sqlite3
+
+    from erp_migrate.state import State
+
+    file = tmp_path / "receipts.sqlite3"
+    ledger = State(file, "fixture")
+    row = {
+        "company": 1,
+        "xid": "first",
+        "entity": "fixture",
+        "source_key": "1",
+        "checksum": "a",
+        "payload": "{}",
+    }
+    second = {**row, "xid": "second"}
+    ledger.note_many([(row, 21), (second, 22)], "loaded")
+    with pytest.raises(sqlite3.IntegrityError):
+        ledger.note_many([(row, None), ({**second, "checksum": None}, None)], "pending")
+    ledger.close()
+    ledger = State(file, "fixture")
+    assert ledger.previous(1, "first")["phase"] == "loaded"
+    ledger.note_many([(row, None), (second, None)], "pending")
+    for item, target in [(row, 21), (second, 22)]:
+        saved = ledger.previous(1, item["xid"])
+        assert (saved["phase"], saved["target_id"], saved["snapshot"]) == (
+            "pending",
+            target,
+            "{}",
+        )
+    ledger.close()

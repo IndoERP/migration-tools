@@ -164,6 +164,20 @@ class State:
             ),
         )
 
+    def note_many(self, records, phase):
+        """Commit one complete checkpoint phase before the next network operation."""
+        if not records:
+            return
+        self.conn.execute("SAVEPOINT receipt_batch")
+        try:
+            for row, target_id in records:
+                self.note(row, phase, target_id)
+        except BaseException:
+            self.conn.execute("ROLLBACK TO receipt_batch")
+            raise
+        finally:
+            self.conn.execute("RELEASE receipt_batch")
+
     def delivery(self, company, signature):
         import uuid
 
@@ -181,6 +195,15 @@ class State:
         self.conn.execute(
             "DELETE FROM deliveries WHERE namespace=? AND company=? AND signature=?",
             (self.namespace, company, signature),
+        )
+
+    def reject_delivery_rows(self, company, xids):
+        """An explicit rejection leaves the prior verified snapshot and target ID intact."""
+        self.conn.execute(
+            """UPDATE records SET phase='rejected'
+               WHERE namespace=? AND company=? AND phase='pending'
+                 AND xid IN (SELECT value FROM json_each(?))""",
+            (self.namespace, company, json.dumps(xids)),
         )
 
     def prepare_blob(self, value):

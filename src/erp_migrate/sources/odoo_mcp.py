@@ -9,6 +9,7 @@ from copy import copy
 
 import httpx
 
+from ..local_http import local_client_options
 from .common import SourceError, odoo_company, page_size, projected, secret, service_url
 
 VIRTUAL = {"__xmlid", "__xmlids"}
@@ -35,6 +36,7 @@ class McpSource:
         self.config = config
         self.size = page_size(config)
         self._aliases = {}
+        self._active_models = set()
         self.instance = config.get("instance")
         if not isinstance(self.instance, str) or not self.instance.strip():
             raise SourceError("Specify the configured Odoo MCP instance alias")
@@ -55,6 +57,7 @@ class McpSource:
             )
         scoped = copy(self)
         scoped._aliases = {}
+        scoped._active_models = set()
         scoped.ctx = {**self.ctx, "allowed_company_ids": [cid], "force_company": cid}
         return scoped
 
@@ -90,6 +93,7 @@ class McpSource:
                         timeout=timeout,
                         auth=auth,
                         follow_redirects=False,
+                        **local_client_options(url, asynchronous=True),
                     )
 
                 transport = streamablehttp_client(
@@ -210,6 +214,8 @@ class McpSource:
                 aliases["product_uom_id"] = "uom_id"
             for logical, physical in aliases.items():
                 fields[logical] = {**fields[physical], "alias_of": physical}
+            if "active" in fields:
+                self._active_models.add(entity)
             self._aliases[entity] = aliases
             return add_xmlid_metadata(fields)
 
@@ -270,6 +276,17 @@ class McpSource:
             yield page
 
     def rows(self, entity, fields):
+        yield from self._rows(entity, fields, [])
+
+    def rows_matching(self, entity, fields, field, ids):
+        """Keyset-read only related rows of the selected payroll company and period."""
+        keys = sorted({odoo_company(k) for k in ids})
+        for start in range(0, len(keys), 500):
+            yield from self._rows(
+                entity, fields, [[field, "in", keys[start : start + 500]]]
+            )
+
+    def _rows(self, entity, fields, extra_domain):
         column_aliases = self._field_aliases(entity, fields)
         binary = entity == "ir.attachment" and "datas" in fields
         requested = list(
@@ -281,7 +298,14 @@ class McpSource:
                 ]
             )
         )
-        domain = self.config.get("entities", {}).get(entity, {}).get("domain", [])
+        domain = [
+            *self.config.get("entities", {}).get(entity, {}).get("domain", []),
+            *extra_domain,
+        ]
+        # Several Odoo 16 MCP deployments still apply active_test to search_read unless
+        # an explicit active domain is present. Historical salary lines refer to archived rules.
+        if "active" in fields or entity in self._active_models:
+            domain = [*domain, ["active", "in", [True, False]]]
         with self._connection() as call:
             for page in self._pages(call, entity, domain, requested):
                 if VIRTUAL.intersection(fields):

@@ -252,6 +252,7 @@ def validate(config):
         "acceptance",
         "snapshot_dates",
         "employee_directory",
+        "payroll16",
     }
     if unknown:
         raise MigrationError(f"Unknown project settings: {sorted(unknown)}")

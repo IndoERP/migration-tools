@@ -6,6 +6,9 @@ import sys
 from pathlib import Path
 
 OPERATIONS = {
+    "prepare-analytic": "Project company-scoped analytic allocations from frozen records.",
+    "audit-payroll": "Compare booked header controls with rule lines across each source structure.",
+    "prepare-payroll": "Prepare a private Odoo 16 payroll rule and tax classification inventory.",
     "prepare-enterprise": "Prepare domain inputs from SAP, Oracle or Dynamics exports.",
     "prepare-trade": "Prepare native sales and purchase obligations from a frozen Odoo source.",
     "inventory": "List entities and installed Odoo modules from a source-only project.",
@@ -76,6 +79,14 @@ def dispatch(
         from .source_tools import inspect_project
 
         return inspect_project(operation, project, entity=entity, company=company)
+    if operation in {"audit-payroll", "prepare-payroll"}:
+        from .payroll import prepare
+
+        return prepare(project, company, audit=operation == "audit-payroll")
+    if operation == "prepare-analytic":
+        from .analytic_projection import prepare
+
+        return prepare(project, company)
     if operation == "prepare-enterprise":
         from .exports import prepare
 

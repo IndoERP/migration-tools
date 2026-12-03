@@ -103,6 +103,16 @@ def test_import_row_error_redacted(monkeypatch):
     assert "customer secret" not in str(result.value)
 
 
+def test_request_size_refusal_is_typed_and_redacted(monkeypatch):
+    server = client(monkeypatch, [retry(413)])
+    with pytest.raises(target.RequestTooLarge, match="413") as error:
+        server.load(
+            1, "res.partner", ["name"], [["__import__.row", "sensitive"]], uuid4()
+        )
+    assert "sensitive" not in str(error.value).lower()
+    assert len(server.transport.requests) == 1
+
+
 def test_atomic_draft_assembly_restricted(monkeypatch):
     server = client(monkeypatch, [{}])
     with pytest.raises(MigrationError, match="Draft assembly"):

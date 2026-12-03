@@ -36,4 +36,77 @@ The profile reconstructs posted customer invoices and vendor bills with matching
 
 ERPForAll generates the VAT and counterparty lines, posts the document and registers each single-document payment through its payment wizard. Reconciliation verifies posted ledger balances, target commercial lines and VAT, actual payment-to-document links, amounts and remaining AR/AP. Keep the original source GL out of the same replay. The project archive retains the source evidence and attachment associations.
 
-For builtin:odoo-history, explicitly declare snapshot_dates by source company matching its cutoff. Freeze all documents, lines and attachments together before discovery, including rows without their own business date. For catalog imports use builtin:odoo-catalog for the older product/consu/service type convention and builtin:odoo-modern-catalog when the source exposes is_storable. The simple catalog supports root units and one variant per template. A template with multiple or zero variants blocks the run and needs an attribute and variant crosswalk.
+For builtin:odoo-history, explicitly declare snapshot_dates by source company matching its cutoff. Freeze all documents, lines and attachments together before discovery, including rows without their own business date. For catalog imports use builtin:odoo-catalog for the older product/consu/service type convention and builtin:odoo-modern-catalog when the source exposes is_storable. The simple catalog supports root units and one variant per template. The loader checks the inverse variant-to-template link, including archived children omitted by the source counter. It verifies each generated child’s SKU, barcode and active state and checkpoints its native ID. Templates with multiple or missing children require a reviewed variant crosswalk.
+
+For an Odoo 16 catalog using non-reference units, select `builtin:odoo16-catalog-units`. This profile loads each source category as a separate ERPForAll unit tree. Each source unit keeps its conversion to the original reference quantity, including archived units and ratio-one aliases. It creates separate unit records even if target seed data has the same display labels. Verify conversion and inventory rounding controls before stock replay. The single-variant template restriction still applies.
+
+
+### Historic service orders
+
+Install the optional ERPForAll `trade_history_migration` addon in the rehearsal database. Its restore method requires both the system-administrator group and the historical-order import group. Stage each source order as a native draft with a qualified import external ID and all order lines. Verify amounts, currency, units, line identities and tax details before restoring the original state.
+
+The Python adapter `erp_migrate.service_history.service_order_evidence` accepts the source header, lines and product-type map together with the reviewed target identities. It rejects source transfers, stock movements, non-service lines, ambiguous line ownership and missing purchase approval dates. Pass the resulting evidence to `restore_service_order` to restore the original status, date and lock, then verify the immutable target receipt. Reconcile the original invoice and timesheet links independently before treating the order history as complete.
+
+Version 1.1 of the optional addon can restore previously received services. Use `manual_purchase_receipts` with the verified target line identities and include its result as `manual_receipts` in the evidence. The adapter verifies the original manual and received quantities agree, then checks the native receipt count and every received line. For a service RFQ that was reopened or canceled after approval, preserve its current status while restoring the source approval timestamp. This path also accepts the verified target export ID for an existing RFQ already reconciled under its original status.
+
+### Analytic distributions
+
+Run `erp-migrate -p migration.yaml --company 91 prepare-analytic` to project a frozen line export using a reviewed account crosswalk. The local MCP tool `prepare_analytic` uses the same project and code. Keep one project per source and target company. Scope both sides explicitly in the project and crosswalk.
+
+```yaml
+analytic_projection:
+  source_company: 7
+  target_company: 91
+  crosswalk: analytics.json
+  input: lines.jsonl
+  output: projected.jsonl
+```
+
+For example, `analytics.json` can contain:
+
+```json
+{"source_company":7,"target_company":91,"accounts":[{"source_account":1,"target_account":110,"source_root_plan":7},{"source_account":2,"target_account":103,"source_root_plan":8}]}
+```
+
+A line `{"source_company":7,"source_id":9,"distribution":{"1":100,"2":100}}` projects to the single joint share `{"103,110":"100"}`. Each dimension retains the full amount. Explicit combinations and splits totalling 100 retain their original shares. When the source supplies ambiguous splits across multiple axes, the command reports the input line and leaves any previously published output intact. Verify each root plan, scoped target account and source assignment before applying the resulting JSONL in the workflow that owns the journal or commercial document.
+
+### Sales and purchase receipts
+
+The domestic document profile accepts a sales receipt as `out_receipt` and a purchase receipt as `in_receipt` on ERPForAll Accounting 1.27 or later. Both retain their commercial type on the journal. Reconcile the original receivable or payable, tax, document total and payment reference independently. Use the payment adoption workflow below when an original payment already has a posted journal entry.
+
+### Payments with an existing posted entry
+
+ERPForAll Accounting 1.26 adds historical payment adoption for accounting managers. Preserve the original payment number, payment method, partner, company, currency and date on a staged payment. Resolve its original posted entry from the ledger crosswalk. When the entry includes a single documented income or expense adjustment, the original adjustment item also needs a stable external ID.
+
+```python
+from erp_migrate.payment_history import HistoricalPayment, adopt_posted_payments
+
+payment = HistoricalPayment(
+    payment_ref="legacy.receipt_8",
+    payment_id=payment_id,
+    move_ref="legacy.entry_19",
+    move_id=move_id,
+    issued_number="RCPT/008",
+)
+adopt_posted_payments(target, company_id, [payment])
+```
+
+Supply up to 200 payments from one legal company per call. The adapter verifies the payment-to-entry link, the entry-to-payment link and the original receipt after every call. Use the ordinary settlement reconciliation to compare original partial allocations and remaining balances independently.
+
+### Issued installment schedules
+
+Accounting 1.28 can post a staged commercial document on its original settlement items. Supply each item’s qualified external ID, native ID, original maturity and signed amounts in both the company and document currencies. The issued header due date is independent of the individual maturities. The target checks the recomputed commercial and tax totals during ordinary posting.
+
+```python
+from erp_migrate.issued_installments import IssuedInstallment, post_issued_installments
+
+schedule = [
+    IssuedInstallment("ledger.first_due", first_id, "2026-03-10", "50", "25"),
+    IssuedInstallment("ledger.second_due", second_id, "2026-03-10", "100", "50"),
+]
+post_issued_installments(
+    target, company_id, "ledger.invoice", invoice_id, currency_id, "2026-02-15", schedule
+)
+```
+
+The adapter reads back the posted document, both signed amounts, its issued dates, and the unchanged set of original journal items. Replaying identical evidence returns the saved audit receipt.

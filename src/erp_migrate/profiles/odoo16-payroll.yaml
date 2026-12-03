@@ -1,0 +1,76 @@
+version: 1
+cutover: {frozen_history: true}
+payroll16: {require_current_year_tax: true}
+entities:
+  employees:
+    source: hr.employee
+    model: hr.employee
+    key: id
+    company_field: company_id
+    fields: {name: name, active: active}
+  payroll_refs:
+    source: payroll16.references
+    model: hr.payroll.history.reference
+    key: id
+    company_field: company_id
+    fields:
+      source_system: source_system
+      source_key: source_key
+      kind: kind
+      name: name
+      evidence: evidence
+      move_id/id: move_xid
+  payroll_slips:
+    source: payroll16.slips
+    model: hr.payroll.history.slip
+    key: id
+    company_field: company_id
+    date_field: date_to
+    fields:
+      source_system: source_system
+      source_key: source_key
+      name: name
+      employee_id/id: {source: employee, ref: employees}
+      source_employee_id/id: {source: employee_ref, ref: payroll_refs}
+      contract_id/id: {source: contract_ref, ref: payroll_refs}
+      structure_id/id: {source: structure_ref, ref: payroll_refs}
+      run_id/id: {source: run_ref, ref: payroll_refs}
+      journal_id/id: {source: journal_ref, ref: payroll_refs}
+      state: state
+      date_from: date_from
+      date_to: date_to
+      paid: paid
+      credit_note: credit_note
+      net_amount: net_amount
+      gross_amount: gross_amount
+      source_tax_amount: source_tax_amount
+      taxable_gross: taxable_gross
+      tax_withheld: tax_withheld
+      pension_deduction: pension_deduction
+      job_expense: job_expense
+      religious_deduction: religious_deduction
+      tax_totals_verified: tax_totals_verified
+      evidence: evidence
+    checks: {sum: [net_amount, gross_amount, source_tax_amount, taxable_gross, tax_withheld, pension_deduction, job_expense, religious_deduction]}
+  payroll_details:
+    source: payroll16.details
+    model: hr.payroll.history.detail
+    key: id
+    company_field: company_id
+    fields:
+      source_system: source_system
+      source_key: source_key
+      name: name
+      kind: kind
+      slip_id/id: {source: slip, ref: payroll_slips}
+      rule_id/id: {source: rule_ref, ref: payroll_refs}
+      code: code
+      sequence: sequence
+      amount: amount
+      unit_amount: unit_amount
+      quantity: quantity
+      rate: rate
+      days: days
+      hours: hours
+      evidence: evidence
+    checks: {sum: [amount]}

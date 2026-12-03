@@ -1,6 +1,6 @@
 # Odoo 16-style products. Product templates generate single variants natively.
 version: 1
-cutover: {simple_catalog: catalog_coverage}
+cutover: {simple_catalog: catalog_coverage, simple_catalog_variants: variants, simple_catalog_templates: catalog}
 entities:
   units:
     source: uom.uom

@@ -1,0 +1,21 @@
+# Odoo 16 catalog including child units in their original dimensions.
+version: 1
+extends: builtin:odoo-catalog
+cutover: {legacy_catalog_units: true}
+entities:
+  units:
+    source: catalog16.root_unit
+  relative_units:
+    source: catalog16.child_unit
+    model: uom.uom
+    scope: shared
+    key: id
+    fields:
+      name: name
+      active: active
+      relative_factor: ratio
+      relative_uom_id/id: {source: source_parent, ref: units}
+  catalog:
+    depends_on: [units, relative_units]
+    fields:
+      uom_id/id: __catalog_unit_xid
