@@ -1,0 +1,5 @@
+id,name,company_id,active,work_email,work_phone,department_id,job_id,parent_id
+103,Directory Example Three,1,false,example.three@migration.invalid,,20,502,102
+102,Directory Example Two,1,true,example.two@migration.invalid,,20,502,101
+201,Directory Example One,2,true,example.one@migration.invalid,,30,503,
+101,Directory Example One,1,true,example.one@migration.invalid,,10,501,

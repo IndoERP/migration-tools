@@ -1,0 +1,4 @@
+id,name,company_id,active,department_id
+501,Supervisor,1,true,10
+502,Specialist,1,true,20
+503,Engineer,2,true,30

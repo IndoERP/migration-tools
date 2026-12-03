@@ -1,0 +1,110 @@
+version: 1
+enterprise_exports:
+  tables:
+    sales:
+      path: sales.csv
+      columns:
+        line: ExtractLine
+        company: ExtractCompany
+        document: ExtractDocument
+        date: ExtractDate
+        state: ExtractState
+        partner: ExtractPartner
+        currency: ExtractCurrency
+        product: ExtractProduct
+        unit: ExtractUnit
+        ordered: ExtractOrdered
+        fulfilled: ExtractFulfilled
+        invoiced: ExtractInvoiced
+        price: ExtractPrice
+        discount: ExtractDiscount
+        taxes: ExtractTaxes
+        subtotal: ExtractSubtotal
+        total: ExtractTotal
+        description: ExtractDescription
+      states:
+        Open: confirmed
+        Quotation: draft
+        Cancelled: cancel
+    purchases:
+      path: purchases.csv
+      columns:
+        line: ExtractLine
+        company: ExtractCompany
+        document: ExtractDocument
+        date: ExtractDate
+        state: ExtractState
+        partner: ExtractPartner
+        currency: ExtractCurrency
+        product: ExtractProduct
+        unit: ExtractUnit
+        ordered: ExtractOrdered
+        fulfilled: ExtractFulfilled
+        invoiced: ExtractInvoiced
+        price: ExtractPrice
+        discount: ExtractDiscount
+        taxes: ExtractTaxes
+        subtotal: ExtractSubtotal
+        total: ExtractTotal
+        description: ExtractDescription
+      states:
+        Open: confirmed
+        Quotation: draft
+        Cancelled: cancel
+    ledger:
+      path: ledger.csv
+      columns:
+        id: ExtractId
+        company: ExtractCompany
+        date: ExtractDate
+        document: ExtractDocument
+        account: ExtractAccount
+        partner: ExtractPartner
+        open_item: ExtractOpenItem
+        due: ExtractDue
+        currency: ExtractCurrency
+        debit: ExtractDebit
+        credit: ExtractCredit
+        amount_currency: ExtractAmountCurrency
+    inventory:
+      path: inventory.csv
+      columns:
+        id: ExtractId
+        company: ExtractCompany
+        date: ExtractDate
+        product: ExtractProduct
+        location: ExtractLocation
+        lot: ExtractLot
+        tracking: ExtractTracking
+        unit: ExtractUnit
+        quantity: ExtractQuantity
+        value: ExtractValue
+    departments:
+      path: departments.csv
+      columns:
+        id: ExtractId
+        name: ExtractName
+        company: ExtractCompany
+        active: ExtractActive
+        parent_id: ExtractParentId
+        manager_id: ExtractManagerId
+    jobs:
+      path: jobs.csv
+      columns:
+        id: ExtractId
+        name: ExtractName
+        company: ExtractCompany
+        active: ExtractActive
+        department_id: ExtractDepartmentId
+    employees:
+      path: employees.csv
+      columns:
+        id: ExtractId
+        name: ExtractName
+        company: ExtractCompany
+        active: ExtractActive
+        work_email: ExtractWorkEmail
+        work_phone: ExtractWorkPhone
+        department_id: ExtractDepartmentId
+        job_id: ExtractJobId
+        parent_id: ExtractParentId

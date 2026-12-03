@@ -1,0 +1,241 @@
+version: 1
+trade_control: true
+cutover:
+  roles:
+    sale_draft: draft-document
+    sale_draft_lines: draft-document
+    sale_confirmed: draft-document
+    sale_confirmed_lines: draft-document
+    purchase_draft: draft-document
+    purchase_draft_lines: draft-document
+    purchase_confirmed: draft-document
+    purchase_confirmed_lines: draft-document
+    trade_pickings: draft-document
+    trade_moves: draft-document
+    trade_evidence: evidence
+entities:
+  sale_draft:
+    source: sale_draft
+    model: sale.order
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      client_order_ref: reference
+      partner_id/.id: partner
+      warehouse_id/.id: warehouse
+      pricelist_id/.id: pricelist
+  sale_draft_lines:
+    source: sale_draft_lines
+    model: sale.order.line
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      order_id/id:
+        source: order
+        ref: sale_draft
+      name: name
+      product_id/.id: product
+      product_uom_id/.id: unit
+      product_uom_qty:
+        source: quantity
+        transform: decimal
+      price_unit:
+        source: price
+        transform: decimal
+      discount:
+        source: discount
+        transform: decimal
+      tax_ids/.id: taxes
+    checks:
+      sum:
+      - product_uom_qty
+  sale_confirmed:
+    source: sale_confirmed
+    model: sale.order
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      client_order_ref: reference
+      partner_id/.id: partner
+      warehouse_id/.id: warehouse
+      pricelist_id/.id: pricelist
+    native_action:
+      method: action_confirm
+      state_field: state
+      from: draft
+      to: sale
+  sale_confirmed_lines:
+    source: sale_confirmed_lines
+    model: sale.order.line
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      order_id/id:
+        source: order
+        ref: sale_confirmed
+      name: name
+      product_id/.id: product
+      product_uom_id/.id: unit
+      product_uom_qty:
+        source: quantity
+        transform: decimal
+      price_unit:
+        source: price
+        transform: decimal
+      discount:
+        source: discount
+        transform: decimal
+      tax_ids/.id: taxes
+    checks:
+      sum:
+      - product_uom_qty
+  purchase_draft:
+    source: purchase_draft
+    model: purchase.order
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      origin: reference
+      partner_id/.id: partner
+      warehouse_id/.id: warehouse
+      currency_id/.id: currency
+  purchase_draft_lines:
+    source: purchase_draft_lines
+    model: purchase.order.line
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      order_id/id:
+        source: order
+        ref: purchase_draft
+      name: name
+      product_id/.id: product
+      uom_id/.id: unit
+      product_qty:
+        source: quantity
+        transform: decimal
+      price_unit:
+        source: price
+        transform: decimal
+      discount:
+        source: discount
+        transform: decimal
+      tax_ids/.id: taxes
+    checks:
+      sum:
+      - product_qty
+  purchase_confirmed:
+    source: purchase_confirmed
+    model: purchase.order
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      origin: reference
+      partner_id/.id: partner
+      warehouse_id/.id: warehouse
+      currency_id/.id: currency
+    native_action:
+      method: button_confirm
+      state_field: state
+      from: draft
+      to: purchase
+  purchase_confirmed_lines:
+    source: purchase_confirmed_lines
+    model: purchase.order.line
+    company_field: company
+    modes:
+    - opening
+    key: id
+    fields:
+      order_id/id:
+        source: order
+        ref: purchase_confirmed
+      name: name
+      product_id/.id: product
+      uom_id/.id: unit
+      product_qty:
+        source: quantity
+        transform: decimal
+      price_unit:
+        source: price
+        transform: decimal
+      discount:
+        source: discount
+        transform: decimal
+      tax_ids/.id: taxes
+    checks:
+      sum:
+      - product_qty
+  trade_pickings:
+    source: trade_pickings
+    key: id
+    company_field: company
+    modes:
+    - opening
+    model: stock.picking
+    fields:
+      origin: reference
+      partner_id/.id: partner
+      picking_type_id/.id: type
+      location_id/.id: from
+      location_dest_id/.id: to
+  trade_moves:
+    source: trade_moves
+    key: id
+    company_field: company
+    modes:
+    - opening
+    model: stock.move
+    fields:
+      picking_id/id:
+        source: picking
+        ref: trade_pickings
+      origin: reference
+      product_id/.id: product
+      uom_id/.id: unit
+      product_uom_qty:
+        source: quantity
+        transform: decimal
+      location_id/.id: from
+      location_dest_id/.id: to
+  trade_evidence:
+    source: trade_evidence
+    key: id
+    company_field: company
+    modes:
+    - opening
+    disposition: archive
+    fields:
+      kind: kind
+      source_order: source_order
+      source_line: source_line
+      reference: reference
+      source_state: source_state
+      date: date
+      currency: currency
+      product: product
+      unit: unit
+      price: price
+      discount: discount
+      ordered: ordered
+      fulfilled: fulfilled
+      billed: billed
+      goods: goods
+      billing_only: billing_only
+      stock_only: stock_only
+      source_subtotal: source_subtotal
+      source_total: source_total

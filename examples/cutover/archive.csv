@@ -1,0 +1,4 @@
+id,company,reference,kind,amount,currency,remaining,attachment
+1,NORTH,INV-A,invoice,100,USD,60,SW52b2ljZSBB
+2,NORTH,PAY-A,payment,40,USD,0,UGF5bWVudCBB
+3,SOUTH,INV-B,invoice,25,USD,25,SW52b2ljZSBC

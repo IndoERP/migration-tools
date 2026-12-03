@@ -1,0 +1,11 @@
+extends: builtin:oracle-suppliers
+source_id: synthetic-oracle
+target: {url: http://127.0.0.1:8069, token_env: ERP_TOKEN}
+companies:
+  - {source: demo, target: 1, mode: opening, cutoff: 2026-06-30}
+source:
+  type: oracle
+  url: https://fusion.example.invalid/fscmRestApi/resources/11.13.18.05
+  token_env: SOURCE_TOKEN
+  entities:
+    suppliers: {resource: suppliers, key: SupplierId}

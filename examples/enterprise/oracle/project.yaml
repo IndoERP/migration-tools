@@ -1,0 +1,46 @@
+extends: builtin:enterprise-oracle
+source_id: synthetic-oracle-export
+target:
+  url: http://127.0.0.1:8069
+  token_env: ERP_TOKEN
+companies:
+- source: LE-US
+  target: 1
+  mode: opening
+  cutoff: '2026-06-30'
+enterprise_exports:
+  snapshot_as_of: '2026-06-30'
+  expected_counts:
+    LE-US:
+      sales: 1
+      purchases: 1
+      ledger: 2
+      inventory: 1
+      departments: 1
+      jobs: 1
+      employees: 2
+  crosswalks:
+    LE-US:
+      refs:
+        accounts:
+          INVENTORY: 101
+          CLEARING: 102
+        partners:
+          BUYER: 201
+          SUPPLIER: 202
+        products:
+          P-100: 301
+        units:
+          EA: 401
+        currencies:
+          USD: 501
+        locations:
+          MAIN: 601
+        lots:
+          L-77: 701
+        taxes: {}
+      journal: 801
+      inventory_accounts:
+      - INVENTORY
+      trade:
+        warehouse: 901

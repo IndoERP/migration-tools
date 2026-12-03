@@ -1,0 +1,32 @@
+extends: builtin:enterprise-common
+enterprise_exports:
+  family: oracle-fusion
+  tables:
+    sales:
+      columns:
+        company: LegalEntity
+        document: OrderNumber
+        product: ItemNumber
+    purchases:
+      columns:
+        company: LegalEntity
+        document: OrderNumber
+        product: ItemNumber
+    ledger:
+      columns:
+        company: LegalEntity
+        document: JournalName
+    inventory:
+      columns:
+        company: LegalEntity
+        product: ItemNumber
+    departments:
+      columns:
+        company: LegalEntity
+    jobs:
+      columns:
+        company: LegalEntity
+    employees:
+      columns:
+        company: LegalEntity
+        id: PersonNumber

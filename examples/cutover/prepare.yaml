@@ -1,0 +1,9 @@
+version: 1
+companies:
+  - {source: NORTH, target: 1, mode: opening, cutoff: 2026-06-30}
+  - {source: SOUTH, target: 2, mode: native, cutoff: 2026-06-30}
+opening_inputs:
+  ledger: ledger.csv
+  stock: stock.csv
+  orders: orders.csv
+  output: .migration-tools/opening

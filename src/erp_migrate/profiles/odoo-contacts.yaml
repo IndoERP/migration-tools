@@ -1,0 +1,14 @@
+version: 1
+entities:
+  partner:
+    source: res.partner
+    model: res.partner
+    scope: mixed
+    company_field: company_id
+    key: id
+    fields:
+      name: name
+      ref: ref
+      email: email
+      phone: phone
+      active: active

@@ -1,0 +1,4 @@
+id,company_id,name,ref,email,phone,active,x_studio_segment
+1,NORTH,Synthetic North Client,SYN-N,north@example.invalid,,true,zone-a
+2,SOUTH,Synthetic South Client,SYN-S,south@example.invalid,,true,zone-b
+3,,Synthetic Shared Carrier,SYN-SHARED,carrier@example.invalid,,true,shared

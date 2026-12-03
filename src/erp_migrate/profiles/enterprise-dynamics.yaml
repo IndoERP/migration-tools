@@ -1,0 +1,32 @@
+extends: builtin:enterprise-common
+enterprise_exports:
+  family: dynamics-fo
+  tables:
+    sales:
+      columns:
+        company: dataAreaId
+        document: SalesOrderNumber
+        product: ItemNumber
+    purchases:
+      columns:
+        company: dataAreaId
+        document: PurchaseOrderNumber
+        product: ItemNumber
+    ledger:
+      columns:
+        company: dataAreaId
+        document: Voucher
+    inventory:
+      columns:
+        company: dataAreaId
+        product: ItemNumber
+    departments:
+      columns:
+        company: dataAreaId
+    jobs:
+      columns:
+        company: dataAreaId
+    employees:
+      columns:
+        company: dataAreaId
+        id: PersonnelNumber

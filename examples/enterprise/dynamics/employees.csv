@@ -1,0 +1,3 @@
+PersonnelNumber,ExtractName,dataAreaId,ExtractActive,ExtractWorkEmail,ExtractWorkPhone,ExtractDepartmentId,ExtractJobId,ExtractParentId
+E-2,DYNAMICS Staff,USMF,false,dynamics-staff@migration.invalid,,OPS,MAN,E-1
+E-1,DYNAMICS Lead,USMF,true,dynamics-lead@migration.invalid,,OPS,MAN,

@@ -1,0 +1,90 @@
+# Archive scope retains source record identities, business totals, document links and attachment bytes.
+version: 1
+cutover: {frozen_history: true}
+entities:
+  sales_history:
+    source: sale.order
+    model: sale.order
+    key: id
+    company_field: company_id
+    date_field: date_order
+    disposition: archive
+    fields: {reference: name, partner: partner_id, date: date_order, currency: currency_id, amount: amount_total, state: state, lines: order_line}
+  purchase_history:
+    source: purchase.order
+    model: purchase.order
+    key: id
+    company_field: company_id
+    date_field: date_order
+    disposition: archive
+    fields: {reference: name, partner: partner_id, date: date_order, currency: currency_id, amount: amount_total, state: state, lines: order_line}
+  sales_line_history:
+    source: sale.order.line
+    model: sale.order.line
+    key: id
+    company_field: company_id
+    disposition: archive
+    fields: {order: order_id, label: name, product: product_id, ordered: product_uom_qty, delivered: qty_delivered, billed: qty_invoiced, unit_price: price_unit}
+  purchase_line_history:
+    source: purchase.order.line
+    model: purchase.order.line
+    key: id
+    company_field: company_id
+    disposition: archive
+    fields: {order: order_id, label: name, product: product_id, ordered: product_qty, received: qty_received, billed: qty_invoiced, unit_price: price_unit}
+  journal_history:
+    source: account.move
+    model: account.move
+    key: id
+    company_field: company_id
+    date_field: date
+    disposition: archive
+    fields: {reference: name, date: date, type: move_type, state: state, currency: currency_id, total: amount_total, due: amount_residual, lines: line_ids}
+  journal_line_history:
+    source: account.move.line
+    model: account.move.line
+    key: id
+    company_field: company_id
+    date_field: date
+    disposition: archive
+    fields: {entry: move_id, account: account_id, partner: partner_id, debit: debit, credit: credit, due: date_maturity, currency: currency_id, amount_currency: amount_currency}
+  payments:
+    source: account.payment
+    model: account.payment
+    key: id
+    company_field: company_id
+    date_field: date
+    disposition: archive
+    fields: {reference: name, date: date, partner: partner_id, currency: currency_id, amount: amount, state: state}
+  transfers:
+    source: stock.picking
+    model: stock.picking
+    key: id
+    company_field: company_id
+    disposition: archive
+    fields: {reference: name, partner: partner_id, source: location_id, destination: location_dest_id, state: state, done: date_done}
+  stock_move_history:
+    source: stock.move
+    model: stock.move
+    key: id
+    company_field: company_id
+    date_field: date
+    disposition: archive
+    fields: {transfer: picking_id, product: product_id, source: location_id, destination: location_dest_id, date: date, demanded: product_uom_qty, state: state}
+  stock_detail_history:
+    source: stock.move.line
+    model: stock.move.line
+    key: id
+    company_field: company_id
+    date_field: date
+    disposition: archive
+    fields: {move: move_id, product: product_id, source: location_id, destination: location_dest_id, date: date, lot: lot_id, unit: product_uom_id}
+  attachments:
+    source: ir.attachment
+    model: ir.attachment
+    key: id
+    company_field: company_id
+    disposition: archive
+    where: {type: binary}
+    fields: {filename: name, document_model: res_model, document_id: res_id, mimetype: mimetype, checksum: checksum}
+    blobs: [datas]

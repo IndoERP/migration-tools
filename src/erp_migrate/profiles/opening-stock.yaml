@@ -1,0 +1,10 @@
+version: 1
+opening_stock: {entity: stock_opening, valuation: ledger}
+entities:
+  stock_opening:
+    source: opening_stock
+    key: id
+    company_field: company
+    disposition: archive
+    modes: [opening]
+    fields: {product: product, location: location, unit: unit, lot: lot, tracking: tracking, quantity: quantity, value: value}

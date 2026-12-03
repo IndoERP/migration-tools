@@ -1,0 +1,11 @@
+extends: builtin:dynamics-customers
+source_id: synthetic-dynamics
+target: {url: http://127.0.0.1:8069, token_env: ERP_TOKEN}
+companies:
+  - {source: usmf, target: 1, mode: opening, cutoff: 2026-06-30}
+source:
+  type: dynamics
+  url: https://dynamics.example.invalid/data
+  token_env: SOURCE_TOKEN
+  entities:
+    CustomersV3: {resource: CustomersV3, key: [dataAreaId, CustomerAccount]}

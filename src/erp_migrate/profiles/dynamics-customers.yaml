@@ -1,0 +1,10 @@
+version: 1
+entities:
+  customer:
+    source: CustomersV3
+    model: res.partner
+    company_field: dataAreaId
+    key: CustomerAccount
+    fields:
+      name: OrganizationName
+      ref: CustomerAccount

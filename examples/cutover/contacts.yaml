@@ -1,0 +1,19 @@
+extends: builtin:odoo-contacts
+source_id: synthetic-cutover
+source:
+  type: file
+  entities:
+    res.partner: {path: contacts.csv}
+    history: {path: archive.csv}
+target: {url: http://127.0.0.1:8069, token_env: ERP_TOKEN}
+companies:
+  - {source: NORTH, target: 1, mode: opening, cutoff: 2026-06-30}
+  - {source: SOUTH, target: 2, mode: native, cutoff: 2026-06-30}
+entities:
+  evidence:
+    source: history
+    key: id
+    company_field: company
+    disposition: archive
+    fields: {reference: reference, type: kind, amount: amount, currency: currency, remaining: remaining}
+    blobs: [attachment]

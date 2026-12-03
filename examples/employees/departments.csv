@@ -1,0 +1,4 @@
+id,name,company_id,active,parent_id,manager_id
+20,Customer Service,1,true,10,102
+10,Operations,1,true,,101
+30,Engineering,2,true,,201

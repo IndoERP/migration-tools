@@ -1,0 +1,2 @@
+ExtractLine,dataAreaId,PurchaseOrderNumber,ExtractDate,ExtractState,ExtractPartner,ExtractCurrency,ItemNumber,ExtractUnit,ExtractOrdered,ExtractFulfilled,ExtractInvoiced,ExtractPrice,ExtractDiscount,ExtractTaxes,ExtractSubtotal,ExtractTotal,ExtractDescription
+01,USMF,PO-004,2026-06-30,Open,SUPPLIER,USD,P-100,EA,3,1,1,8,0,,24,24,Demo component

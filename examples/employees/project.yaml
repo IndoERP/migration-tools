@@ -1,0 +1,16 @@
+extends: builtin:odoo-employees
+source_id: synthetic-employee-directory
+source:
+  type: file
+  entities:
+    hr.department: {path: departments.csv}
+    hr.job: {path: jobs.csv}
+    hr.employee: {path: employees.csv}
+target: {url: http://127.0.0.1:8069, token_env: ERP_TOKEN}
+companies:
+  - {source: 1, target: 1, mode: opening, cutoff: 2026-06-30}
+  - {source: 2, target: 2, mode: native, cutoff: 2026-06-30}
+acceptance:
+  companies:
+    1: {departments: {count: 2}, jobs: {count: 2}, employees: {count: 3}}
+    2: {departments: {count: 1}, jobs: {count: 1}, employees: {count: 1}}

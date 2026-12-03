@@ -1,0 +1,34 @@
+version: 1
+employee_directory: {departments: departments, jobs: jobs, employees: employees}
+entities:
+  departments:
+    source: hr.department
+    model: hr.department
+    key: id
+    company_field: company_id
+    scope: mixed
+    fields:
+      name: name
+      active: active
+  jobs:
+    source: hr.job
+    model: hr.job
+    key: id
+    company_field: company_id
+    scope: mixed
+    fields:
+      name: name
+      active: active
+      department_id/id: {source: department_id, ref: departments}
+  employees:
+    source: hr.employee
+    model: hr.employee
+    key: id
+    company_field: company_id
+    fields:
+      name: name
+      active: active
+      work_email: work_email
+      work_phone: work_phone
+      department_id/id: {source: department_id, ref: departments}
+      job_id/id: {source: job_id, ref: jobs}

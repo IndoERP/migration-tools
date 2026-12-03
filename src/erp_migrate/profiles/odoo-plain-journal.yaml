@@ -1,0 +1,31 @@
+# Prepared journal exports include reviewed destination account and journal IDs.
+version: 1
+cutover:
+  roles: {entries: native-ledger, lines: native-ledger}
+entities:
+  entries:
+    source: journal_entries
+    model: account.move
+    key: id
+    company_field: company
+    date_field: date
+    modes: [native]
+    fields:
+      ref: reference
+      date: date
+      move_type: {const: entry}
+      journal_id/.id: target_journal_id
+    native_action: {method: action_post, state_field: state, from: draft, to: posted}
+  lines:
+    source: journal_lines
+    model: account.move.line
+    key: id
+    company_field: company
+    date_field: date
+    modes: [native]
+    fields:
+      move_id/id: {source: entry, ref: entries}
+      account_id/.id: target_account_id
+      name: label
+      balance: {source: balance, transform: decimal}
+    checks: {sum: [balance]}

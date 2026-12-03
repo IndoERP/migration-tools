@@ -1,0 +1,21 @@
+version: 1
+native_stock:
+  events: physical_events
+  controls: physical_controls
+  valuation: physical-only
+entities:
+  physical_events:
+    source: physical_events
+    key: line
+    company_field: company
+    modes: [native]
+    disposition: archive
+    date_field: date
+    fields: {sequence: sequence, transfer: transfer, move: move, line: line, kind: kind, date: date, operation: operation, product: product, unit: unit, lot: lot, from: from, to: to, quantity: quantity, return_transfer: return_transfer, return_move: return_move}
+  physical_controls:
+    source: physical_controls
+    key: [product, location, lot]
+    company_field: company
+    modes: [native]
+    disposition: archive
+    fields: {product: product, location: location, lot: lot, opening: opening, closing: closing}

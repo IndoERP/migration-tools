@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+.env
+.env.*
+*.sqlite*
+*.db
+.migration/
+.migration-tools/
+work/
+private/

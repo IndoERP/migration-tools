@@ -1,0 +1,44 @@
+# Release verification
+
+These checks used synthetic source data and a real PostgreSQL-backed ERPForAll server at revision `24aa919d`. Every domain has a reproducible integration entry point. Each result applies to the stated inputs, company setup and workflows.
+
+| Domain | Observed target outcome | Reproduce |
+| --- | --- | --- |
+| Sales | Confirmed sales order, 4 operative lines, total 162, one delivery and zero historical invoices regenerated. Outstanding physical and billing obligations reconciled by source line. | [Trade integration](../tests/test_trade_live.py) |
+| Purchase | Confirmed purchase order, 4 operative lines, total 162, one receipt and zero historical bills regenerated. Remaining quantities checked after resume. | [Trade integration](../tests/test_trade_live.py) |
+| Inventory | Two single-variant Odoo 16-shaped templates remained stockable with SKU, barcode, unit and their respective lot/serial tracking. Opening stock produced 3 lot-tracked units and 1 serialized unit, total opening stock value 30. Two stock moves remained after resume. Native receipt 8, shipment 5 and partial return 2 produced 5 remaining in the tracked location. The returned move links to its original. | [Opening stock and product integration](../scripts/verify_finance_inventory.py) · [Native physical stock integration](../tests/test_trade_native_stock_live.py) |
+| Accounting | A 100 invoice less 40 payment and an 80 bill less 20 payment produced one opening receivable 60 and one opening payable 60. Both Aged Receivable and Aged Payable **report providers** returned 60 for the test partner. A different company replayed one native journal with a different cutoff. Exactly two journal entries remained after resume. | [Two-company finance integration](../scripts/verify_finance_inventory.py) |
+| Accounting, native VAT and payments | A taxable invoice of 100 plus 11 VAT, partially paid 40, retained open AR 71. A vendor bill of 80 plus 8.80 VAT, partially paid 20, retained open AP 68.80. The two documents and the two payment journal entries remained balanced and each allocation was traced to the originating document. Dropping the successful first payment reply and resuming produced exactly the same two payments. | [Native document and payment integration](../scripts/verify_native_invoices.py) |
+| Employee | Four employees across two companies, including one archived employee, three departments, three jobs and six organization links. The repeated run loaded zero additional records. | [Employee integration](../tests/test_hr_live.py) · [Employee guide](employee.md) |
+
+## Source evidence
+
+- The existing Odoo Rust MCP returned model metadata from an Odoo 16 installation. No customer transaction data was needed. The employee profile's fields were checked against that installation.
+- A synthetic Odoo 20-shaped restored PostgreSQL source, including a contact with an XML ID, completed an ERPForAll round trip. Backup metadata and filestore checks have standalone tests.
+- SAP, Oracle and Dynamics source API adapters have protocol fixture tests. The three synthetic vendor file examples completed dry-run, apply, resume and reconciliation against real ERPForAll. Vendor tenant API verification remains deployment-specific.
+- The Odoo 16 simple-catalog test used Odoo-shaped synthetic CSV. Use the modern catalog profile for versions exposing is_storable and relative UoMs. Its version-specific source metadata must be rehearsed on the customer's export.
+
+## Reproduce the live checks
+
+Provision disposable ERPForAll with demo base, contacts, product, stock, account, account_reporting, sale, purchase, sale_stock, purchase_stock and hr. Create two authorized companies with currencies, a warehouse in the opening company and demo chart/taxes/payment method lines. Give the test principal the accounting, HR, sales, purchase and inventory roles needed for these workflows. Enable multiple locations and lot/serial tracking. Use a company without a published primary stock posting book for the ledger-owned opening-stock scenario.
+
+Set `ERP_TOKEN` to the disposable target credential. The finance runners create synthetic masters and documents.
+
+```sh
+python scripts/verify_finance_inventory.py --url http://127.0.0.1:8069 --database migration_test --opening 1 --native 2 --aged
+python scripts/verify_native_invoices.py --url http://127.0.0.1:8069 --database migration_test --company 1 --interrupt
+```
+
+The native-invoice runner expects a domestic demo chart with ordinary 11% sale and purchase VAT, a configured bank journal and receivable/payable defaults. The `--interrupt` scenario discards the first confirmed payment reply and resumes from persisted evidence.
+
+```sh
+export MIGRATION_TRADE_TEST_URL=http://127.0.0.1:8069
+export MIGRATION_TRADE_TEST_DB=migration_test
+export MIGRATION_TRADE_TEST_TOKEN="$ERP_TOKEN"
+export ERP_MIGRATE_HR_TEST_URL="$MIGRATION_TRADE_TEST_URL"
+export ERP_MIGRATE_HR_TEST_DB="$MIGRATION_TRADE_TEST_DB"
+export ERP_MIGRATE_HR_TEST_TOKEN="$ERP_TOKEN"
+python -m pytest -q tests/test_trade_live.py tests/test_trade_native_stock_live.py tests/test_hr_live.py
+```
+
+For customer sign-off define independent record counts and control totals in each company's project. An integration result above cannot establish coverage for a customer's custom modules, local tax behaviour, source snapshots, or excluded data. [Acceptance controls](acceptance.md) · [Source adapters](sources.md)

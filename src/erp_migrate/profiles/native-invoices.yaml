@@ -1,0 +1,28 @@
+version: 1
+cutover:
+  native_documents: {headers: native_documents, lines: native_commercial_lines, payments: native_allocations}
+entities:
+  native_documents:
+    source: invoices
+    key: document
+    company_field: company
+    date_field: date
+    modes: [native]
+    disposition: archive
+    fields: {document: document, kind: kind, state: state, reference: reference, date: date, accounting_date: accounting_date, due: due, journal: journal, partner: partner, currency: currency, subtotal: subtotal, tax: tax, total: total, residual: residual}
+  native_commercial_lines:
+    source: invoice_lines
+    key: id
+    company_field: company
+    date_field: date
+    modes: [native]
+    disposition: archive
+    fields: {document: document, label: label, quantity: quantity, unit_price: unit_price, account: account, discount: discount, subtotal: subtotal, tax_id: tax_id, vat_rate: vat_rate, tax: tax}
+  native_allocations:
+    source: payments
+    key: payment
+    company_field: company
+    date_field: date
+    modes: [native]
+    disposition: archive
+    fields: {document: document, payment: payment, date: date, journal: journal, amount: amount}

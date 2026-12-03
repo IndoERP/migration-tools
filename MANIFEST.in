@@ -1,0 +1,5 @@
+include AGENTS.md
+include docs/*.md
+include scripts/verify_*.py
+include examples/*/*.csv examples/*/*.yaml
+include examples/enterprise/*/*.csv examples/enterprise/*/*.yaml

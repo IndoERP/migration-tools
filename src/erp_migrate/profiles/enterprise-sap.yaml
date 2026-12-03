@@ -1,0 +1,32 @@
+extends: builtin:enterprise-common
+enterprise_exports:
+  family: sap-s4hana
+  tables:
+    sales:
+      columns:
+        company: CompanyCode
+        document: SalesOrder
+        product: Material
+    purchases:
+      columns:
+        company: CompanyCode
+        document: PurchaseOrder
+        product: Material
+    ledger:
+      columns:
+        company: CompanyCode
+        document: AccountingDocument
+    inventory:
+      columns:
+        company: CompanyCode
+        product: Material
+    departments:
+      columns:
+        company: CompanyCode
+    jobs:
+      columns:
+        company: CompanyCode
+    employees:
+      columns:
+        company: CompanyCode
+        id: PersonnelNumber

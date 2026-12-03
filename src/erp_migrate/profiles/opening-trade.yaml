@@ -1,0 +1,63 @@
+version: 1
+opening_trade: {evidence: open_trade_evidence}
+cutover:
+  roles: {open_sales: draft-document, open_sale_lines: draft-document, open_purchases: draft-document, open_purchase_lines: draft-document}
+entities:
+  open_sales:
+    source: open_sale_headers
+    model: sale.order
+    key: document
+    company_field: company
+    modes: [opening]
+    fields:
+      client_order_ref: document
+      partner_id/.id: partner
+      date_order: date
+  open_sale_lines:
+    source: open_orders
+    model: sale.order.line
+    key: id
+    company_field: company
+    modes: [opening]
+    where: {kind: sale}
+    fields:
+      name: document
+      order_id/id: {source: document, ref: open_sales}
+      product_id/.id: product
+      product_uom_id/.id: unit
+      product_uom_qty: {source: to_fulfil, transform: decimal}
+      price_unit: {source: unit_price, transform: decimal}
+    checks: {sum: [product_uom_qty]}
+  open_purchases:
+    source: open_purchase_headers
+    model: purchase.order
+    key: document
+    company_field: company
+    modes: [opening]
+    fields:
+      origin: document
+      partner_id/.id: partner
+      currency_id/.id: currency
+      date_order: date
+  open_purchase_lines:
+    source: open_orders
+    model: purchase.order.line
+    key: id
+    company_field: company
+    modes: [opening]
+    where: {kind: purchase}
+    fields:
+      name: document
+      order_id/id: {source: document, ref: open_purchases}
+      product_id/.id: product
+      uom_id/.id: unit
+      product_qty: {source: to_fulfil, transform: decimal}
+      price_unit: {source: unit_price, transform: decimal}
+    checks: {sum: [product_qty]}
+  open_trade_evidence:
+    source: open_orders
+    key: id
+    company_field: company
+    modes: [opening]
+    disposition: archive
+    fields: {kind: kind, reference: document, currency: currency, to_invoice: to_invoice, to_fulfil: to_fulfil}

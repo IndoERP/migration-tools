@@ -1,0 +1,10 @@
+version: 1
+entities:
+  partner:
+    source: A_BusinessPartner
+    model: res.partner
+    scope: shared
+    key: BusinessPartner
+    fields:
+      name: BusinessPartnerFullName
+      ref: BusinessPartner

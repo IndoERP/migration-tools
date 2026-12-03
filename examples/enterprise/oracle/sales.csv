@@ -1,0 +1,2 @@
+ExtractLine,LegalEntity,OrderNumber,ExtractDate,ExtractState,ExtractPartner,ExtractCurrency,ItemNumber,ExtractUnit,ExtractOrdered,ExtractFulfilled,ExtractInvoiced,ExtractPrice,ExtractDiscount,ExtractTaxes,ExtractSubtotal,ExtractTotal,ExtractDescription
+01,LE-US,SO-006,2026-06-30,Open,BUYER,USD,P-100,EA,5,2,2,10,0,,50,50,Demo component

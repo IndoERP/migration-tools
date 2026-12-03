@@ -1,0 +1,29 @@
+version: 1
+cutover:
+  roles: {opening_entries: opening-ledger, opening_lines: opening-ledger}
+entities:
+  opening_entries:
+    source: opening_entries
+    model: account.move
+    key: id
+    company_field: company
+    date_field: date
+    modes: [opening]
+    fields: {ref: reference, date: date, move_type: {const: entry}}
+    native_action: {method: action_post, state_field: state, from: draft, to: posted}
+  opening_lines:
+    source: opening_lines
+    model: account.move.line
+    key: id
+    company_field: company
+    modes: [opening]
+    fields:
+      move_id/id: {source: entry, ref: opening_entries}
+      account_id/.id: account
+      partner_id/.id: partner
+      date_maturity: due
+      name: open_item
+      currency_id/.id: currency
+      amount_currency: {source: amount_currency, transform: decimal}
+      balance: {source: balance, transform: decimal}
+    checks: {sum: [balance, amount_currency]}

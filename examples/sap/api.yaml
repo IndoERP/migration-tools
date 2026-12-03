@@ -1,0 +1,11 @@
+extends: builtin:sap-business-partners
+source_id: synthetic-sap
+target: {url: http://127.0.0.1:8069, token_env: ERP_TOKEN}
+companies:
+  - {source: demo, target: 1, mode: opening, cutoff: 2026-06-30}
+source:
+  type: sap
+  url: https://sap.example.invalid/sap/opu/odata/SAP/API_BUSINESS_PARTNER
+  token_env: SOURCE_TOKEN
+  entities:
+    A_BusinessPartner: {resource: A_BusinessPartner, key: BusinessPartner}

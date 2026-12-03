@@ -1,0 +1,10 @@
+version: 1
+entities:
+  supplier:
+    source: suppliers
+    model: res.partner
+    scope: shared
+    key: SupplierId
+    fields:
+      name: Supplier
+      ref: SupplierNumber

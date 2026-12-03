@@ -1,0 +1,3 @@
+ExtractId,LegalEntity,ExtractDate,JournalName,ExtractAccount,ExtractPartner,ExtractOpenItem,ExtractDue,ExtractCurrency,ExtractDebit,ExtractCredit,ExtractAmountCurrency
+G1,LE-US,2026-06-30,JE-006,INVENTORY,,,,USD,30,0,30
+G2,LE-US,2026-06-30,JE-006,CLEARING,,,,USD,0,30,-30

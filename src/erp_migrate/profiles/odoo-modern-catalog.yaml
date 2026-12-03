@@ -1,0 +1,42 @@
+# Modern Odoo with explicit is_storable and relative unit hierarchy. Root units only.
+version: 1
+cutover: {simple_catalog: catalog_coverage}
+entities:
+  units:
+    source: uom.uom
+    model: uom.uom
+    scope: shared
+    key: id
+    where: {relative_uom_id: false}
+    fields: {name: name, active: active}
+  catalog:
+    source: product.template
+    model: product.template
+    company_field: company_id
+    scope: mixed
+    key: id
+    fields:
+      name: name
+      uom_id/id: {source: uom_id, ref: units}
+      type: {source: type, map: {consu: consu, service: service}}
+      is_storable: is_storable
+      tracking: tracking
+      default_code: default_code
+      barcode: barcode
+      list_price: {source: list_price, transform: decimal}
+      active: active
+  catalog_coverage:
+    source: product.template
+    company_field: company_id
+    scope: mixed
+    disposition: archive
+    key: id
+    fields: {variants: product_variant_count, name: name}
+  variants:
+    source: product.product
+    model: product.product
+    scope: mixed
+    company_field: company_id
+    key: id
+    disposition: archive
+    fields: {template: product_tmpl_id, sku: default_code, barcode: barcode, active: active}

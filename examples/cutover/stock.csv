@@ -1,0 +1,5 @@
+id,company,date,product,location,lot,tracking,unit,quantity,value
+1,NORTH,2026-06-01,21,31,41,lot,11,5,50
+2,NORTH,2026-06-20,21,31,41,lot,11,-2,-20
+3,NORTH,2026-06-25,22,31,42,serial,11,1,0
+4,NORTH,2026-07-01,21,31,41,lot,11,1,10
