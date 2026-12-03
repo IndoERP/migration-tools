@@ -25,3 +25,9 @@ For a live Odoo connector, replace the file source with `{type: odoo-mcp, url: .
 On 2026-12-03, Odoo 16 MCP metadata exposed all mapped fields and hierarchy links on `hr.employee`, `hr.department` and `hr.job`. The real ERPForAll import used the synthetic Odoo-shaped CSV example, two active companies, three departments, three jobs and four employees. One employee was archived. Three department managers, one parent department and two employee reporting links passed target read-back. Resume loaded zero additional records. Scoped JSON-2 reads retrieved three employees for company 1 and one for company 2, including the inactive record.
 
 For repeatable live verification, the opt-in test `tests/test_hr_live.py` consumes this example. Set the disposable ERP target and company IDs described in that file, then run `pytest -q tests/test_hr_live.py`.
+
+When distinct employees intentionally share a work mailbox, set
+`employee_directory: {allow_shared_work_emails: true}` in a project extending the
+employee profile. Each employee keeps their own source identity. An existing target
+record using the same address must carry one of that company's expected migration
+identities before the loader can proceed. The default rejects repeated source addresses.

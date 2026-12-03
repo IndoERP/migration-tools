@@ -212,3 +212,32 @@ def test_single_company_scope_and_manual_manager_drift(directory):
     with pytest.raises(MigrationError, match="organization differs"):
         engine.run("resume", path, company=1)
     assert server.writes == unchanged
+
+
+def test_shared_email_opt_in_preserves_stable_identities_and_detects_foreign_employee(
+    directory,
+):
+    path, server = directory
+    with path.open("a") as f:
+        f.write("\nemployee_directory: {allow_shared_work_emails: true}\n")
+    edit(path, "employees", {"103": {"work_email": "EXAMPLE.TWO@migration.invalid"}})
+    engine.run("apply", path)
+    writes = server.writes
+    matching = [
+        row
+        for (model, _), row in server.data.items()
+        if model == "hr.employee"
+        and (row.get("work_email") or "").lower() == "example.two@migration.invalid"
+    ]
+    assert len(matching) == 2
+    engine.run("resume", path)
+    engine.run("reconcile", path)
+    assert server.writes == writes
+    server.data["hr.employee", 777] = {
+        "id": 777,
+        "company_id": 1,
+        "work_email": "example.two@migration.invalid",
+    }
+    with pytest.raises(MigrationError, match="ambiguous destination identity"):
+        engine.run("resume", path)
+    assert server.writes == writes

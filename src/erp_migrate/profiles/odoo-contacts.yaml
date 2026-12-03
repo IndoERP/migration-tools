@@ -8,6 +8,9 @@ entities:
     key: id
     fields:
       name: name
+      type:
+        source: type
+        map: {contact: contact, invoice: invoice, delivery: delivery, other: other, false: "", "": "", null: ""}
       ref: ref
       email: email
       phone: phone

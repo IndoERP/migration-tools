@@ -21,10 +21,14 @@ def relations(config):
         "jobs": "hr.job",
         "employees": "hr.employee",
     }
-    if not isinstance(names, dict) or set(names) != set(expected):
+    if not isinstance(names, dict) or set(names) - {"allow_shared_work_emails"} != set(
+        expected
+    ):
         raise MigrationError(
             "employee_directory requires departments, jobs and employees aliases"
         )
+    if type(names.get("allow_shared_work_emails", False)) is not bool:
+        raise MigrationError("allow_shared_work_emails must be a boolean")
     for role, model in expected.items():
         entity = config["entities"].get(names[role], {})
         if (
@@ -115,17 +119,18 @@ def _email_collisions(config, target, state, company):
     alias = config["employee_directory"]["employees"]
     # An identical name is never used to identify an employee. Existing email
     # matches must already carry our external ID, else a human must crosswalk them.
-    expected = {}
+    expected = defaultdict(set)
+    shared = config["employee_directory"].get("allow_shared_work_emails", False)
     for rows in state.batches(company, alias, 200):
         for row in rows:
             email = json.loads(row["payload"]).get("work_email", "").strip().lower()
             if not email:
                 continue
-            if email in expected:
+            if email in expected and not shared:
                 raise MigrationError(
                     f"hr.employee ({row['xid']}): duplicate work email in source company"
                 )
-            expected[email] = row["xid"]
+            expected[email].add(row["xid"])
     # Exact, case-insensitive text comparisons across target records detect an
     # already-populated directory even when source and target use different casing.
     if not expected:
@@ -153,12 +158,17 @@ def _email_collisions(config, target, state, company):
             last = row["id"]
             email = (row.get("work_email") or "").strip().lower()
             if email in expected:
-                seen[expected[email]].append(row["id"])
-        ids = target.ids(company, "hr.employee", seen)
-        for xid, matches in seen.items():
-            if matches != [ids.get(xid)]:
+                seen[email].append(row["id"])
+        if not seen:
+            continue
+        ids = target.ids(
+            company, "hr.employee", set().union(*(expected[email] for email in seen))
+        )
+        for email, matches in seen.items():
+            verified = {ids[xid] for xid in expected[email] if xid in ids}
+            if not set(matches) <= verified:
                 raise MigrationError(
-                    f"hr.employee ({xid}): existing work email has an ambiguous destination identity"
+                    "hr.employee: existing work email has an ambiguous destination identity"
                 )
 
 
