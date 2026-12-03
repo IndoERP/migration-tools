@@ -110,3 +110,7 @@ post_issued_installments(
 ```
 
 The adapter reads back the posted document, both signed amounts, its issued dates, and the unchanged set of original journal items. Replaying identical evidence returns the saved audit receipt.
+
+## Original files on historical expense receipts
+
+The `restore-originals` command streams a frozen file to its authorized business record and verifies the parent-bound download before checkpointing. See [restoring original receipt files](original-files.md) for project settings, the manifest format and resuming an interrupted upload.

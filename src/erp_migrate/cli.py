@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 OPERATIONS = {
+    "restore-originals": "Stream and verify original files on their authorized target records.",
     "prepare-analytic": "Project company-scoped analytic allocations from frozen records.",
     "audit-payroll": "Compare booked header controls with rule lines across each source structure.",
     "prepare-payroll": "Prepare a private Odoo 16 payroll rule and tax classification inventory.",
@@ -75,6 +76,10 @@ def dispatch(
     output=None,
     entity=None,
 ):
+    if operation == "restore-originals":
+        from .original_files import restore
+
+        return restore(project, company)
     if operation in ("inventory", "inspect-source"):
         from .source_tools import inspect_project
 
