@@ -2,10 +2,13 @@
 
 import json
 from collections import defaultdict
+from datetime import datetime
 from decimal import Decimal
 
+from . import stock_dates
 from .business_stock import _unvalued
 from .mapping import MigrationError, digest, external_id, relation_id
+from .stock_dates import read_batches
 from .target import matches
 from .trade import number, rid
 
@@ -16,14 +19,6 @@ def _values(state, company, alias):
         for batch in state.batches(company, alias, 250)
         for row in batch
     ]
-
-
-def _records(target, company, model, ids, fields):
-    keys = list(dict.fromkeys(ids))
-    out = {}
-    for start in range(0, len(keys), 200):
-        out.update(target.records(company, model, keys[start : start + 200], fields))
-    return out
 
 
 def _read_input(conf, state, target, company, config):
@@ -39,6 +34,7 @@ def _read_input(conf, state, target, company, config):
             raise MigrationError("Duplicate physical inventory control")
         controls[key] = number(v["opening"], "opening"), number(v["closing"], "closing")
     for v in entries:
+        stock_dates.effective(v["date"])
         for dim in ("unit", "product", "from", "to", "operation"):
             v[dim] = rid(v[dim])
         v["lot"] = (
@@ -55,28 +51,28 @@ def _read_input(conf, state, target, company, config):
             raise MigrationError(
                 "Physical replay needs a positive quantity and a supported movement kind"
             )
-    locations = _records(
+    locations = read_batches(
         target,
         company,
         "stock.location",
         [v[k] for v in entries for k in ("from", "to")],
         ["usage", "company_id"],
     )
-    products = _records(
+    products = read_batches(
         target,
         company,
         "product.product",
         [v["product"] for v in entries],
         ["uom_id", "tracking", "is_storable"],
     )
-    lots = _records(
+    lots = read_batches(
         target,
         company,
         "stock.lot",
         [v["lot"] for v in entries if v["lot"]],
         ["product_id", "company_id"],
     )
-    ops = _records(
+    ops = read_batches(
         target,
         company,
         "stock.picking.type",
@@ -191,6 +187,25 @@ def _read_input(conf, state, target, company, config):
                     raise MigrationError(
                         "Source physical history would produce negative stock"
                     )
+    last_day = last_instant = None
+    for event in events.values():
+        stamp = stock_dates.effective(event["head"][2])
+        day = stamp.date() if isinstance(stamp, datetime) else stamp
+        if (
+            last_day is not None
+            and day < last_day
+            or (
+                isinstance(stamp, datetime)
+                and last_instant is not None
+                and stamp < last_instant
+            )
+        ):
+            raise MigrationError(
+                "Physical event sequence contradicts source effective dates"
+            )
+        last_day = day
+        if isinstance(stamp, datetime):
+            last_instant = stamp
     if any(balance[k] != value[1] for k, value in controls.items()):
         raise MigrationError(
             "Source movement totals disagree with independent closing stock"
@@ -337,6 +352,21 @@ def execute(operation, config, companies, target, state):
                         expected[k] += delta
             if name not in completed:
                 incomplete = True
+        if len(set(picks.values())) != len(picks):
+            raise MigrationError(
+                "Different original transfers resolve to the same target"
+            )
+        # Refuse the whole pending suffix, before any transfer, reservation or return is staged.
+        for name, event in events.items():
+            if name not in completed:
+                stock_dates.require_pending(event["head"][2])
+        valuation = stock_dates.valuation_scopes(target, c) if events else set()
+        stock_dates.stock_times(
+            target,
+            c,
+            {picks[name]: events[name]["head"][2] for name in completed},
+            valuation,
+        )
         if any(_quant(target, c, k) != qty for k, qty in expected.items()):
             raise MigrationError(
                 "Target stock differs from the reviewed baseline and completed movement prefix"
@@ -346,6 +376,7 @@ def execute(operation, config, companies, target, state):
             "already_done": len(completed),
             "validated": 0,
             "returns": 0,
+            "dated_completion": "current UTC day only; completed timestamps verified",
             "valuation": "physical-only; no published primary stock posting book",
         }
         if operation == "dry-run":
@@ -397,7 +428,7 @@ def execute(operation, config, companies, target, state):
             generated = {}
             if kind == "return":
                 report["returns"] += 1
-                for mid, r in _records(
+                for mid, r in read_batches(
                     target,
                     c,
                     "stock.move",
@@ -466,6 +497,7 @@ def execute(operation, config, companies, target, state):
             if name not in completed:
                 if not write:
                     raise MigrationError("A stock transfer has not been completed")
+                stock_dates.require_pending(date)
                 target.call(
                     c,
                     "stock.picking",
@@ -473,6 +505,7 @@ def execute(operation, config, companies, target, state):
                     {"ids": [pid]},
                     _token(state, c, "validate", key, pid),
                 )
+                stock_dates.stock_times(target, c, {pid: date}, valuation)
                 report["validated"] += 1
             actual = target.records(
                 c,

@@ -1,6 +1,7 @@
 """Native receipt, shipment and partial return on an isolated lot and physical stock book."""
 
 import os
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -64,6 +65,7 @@ def test_real_native_stock_lot_receipt_ship_return_and_lost_reply(
     )
     loc = incoming["default_location_dest_id"]
     client = outgoing["default_location_dest_id"]
+    day = datetime.now(UTC).date().isoformat()
     events = []
     for n, kind, op, src, dst, qty in [
         (1, "receipt", incoming["id"], incoming["default_location_src_id"], loc, 8),
@@ -85,7 +87,7 @@ def test_real_native_stock_lot_receipt_ship_return_and_lost_reply(
                 move="M" + str(n),
                 line="L" + str(n),
                 kind=kind,
-                date=f"2026-03-0{n}",
+                date=day,
                 operation=op,
                 product=item["id"],
                 unit=item["uom_id"],
@@ -115,9 +117,7 @@ def test_real_native_stock_lot_receipt_ship_return_and_lost_reply(
         "extends": "builtin:native-physical-stock",
         "source_id": src,
         "target": cfg,
-        "companies": [
-            {"target": c, "source": 1, "mode": "native", "cutoff": "2026-03-04"}
-        ],
+        "companies": [{"target": c, "source": 1, "mode": "native", "cutoff": day}],
         "source": {
             "type": "file",
             "entities": {
@@ -128,11 +128,40 @@ def test_real_native_stock_lot_receipt_ship_return_and_lost_reply(
     }
     project = tmp_path / "migration.yaml"
     project.write_text(yaml.safe_dump(config))
+    # A receipt in January and a shipment/return in February would both land
+    # in today's period. The preflight must reject the entire source before writing.
+    dated = [
+        {**row, "date": "2020-01-31" if row["sequence"] == 1 else "2020-02-01"}
+        for row in events
+    ]
+    write(tmp_path / "events.csv", dated[0], dated)
+    for operation in ("dry-run", "apply"):
+        with pytest.raises(MigrationError, match="cannot preserve"):
+            dispatch(operation, project)
+    assert not target.ids(
+        c,
+        "stock.picking",
+        [
+            external_id(src, 1, "native_physical_transfer", [row["transfer"]])
+            for row in dated
+        ],
+    )
+    assert (
+        target.call(
+            c, "stock.move.line", "search_count", {"domain": [["lot_id", "=", lot]]}
+        )
+        == 0
+    )
+    # The same-day case uses a separate project, journal and source snapshot.
+    config["source_id"] = src = tag + "-same-day"
+    config["state_path"] = "same-day.sqlite3"
+    project.write_text(yaml.safe_dump(config))
+    write(tmp_path / "events.csv", events[0], events)
     dispatch("dry-run", project)
     real = Target.call
 
-    def lost(self, company, model, method, body, key=None):
-        response = real(self, company, model, method, body, key)
+    def lost(self, company, model, method, body, key=None, **kwargs):
+        response = real(self, company, model, method, body, key, **kwargs)
         if model == "stock.picking" and method == "button_validate":
             raise MigrationError("Synthetic connection loss after committed validation")
         return response
