@@ -7,6 +7,11 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from .mapping import MigrationError, digest
 
+PAYMENT_DIRECTION = {
+    "out_invoice": "inbound", "out_receipt": "inbound",
+    "in_invoice": "outbound", "in_receipt": "outbound",
+}
+
 
 def money(value):
     try:
@@ -44,11 +49,11 @@ def lines_for(state, company, alias, doc):
 def controls(header, items, allocations, currency, cutoff, rounding):
     """Crossfoot the independent document totals before any target mutation."""
     if (
-        header["kind"] not in {"out_invoice", "in_invoice"}
+        header["kind"] not in PAYMENT_DIRECTION
         or header["state"] != "posted"
     ):
         raise MigrationError(
-            "Only posted ordinary customer invoices and vendor bills use this profile"
+            "Only posted ordinary invoices, bills and sales or purchase receipts use this profile"
         )
     if _positive_id(header["currency"]) != currency or rounding <= 0:
         raise MigrationError(
@@ -295,7 +300,7 @@ def _payment(
         "journal_id": _positive_id(payment["journal"]),
         "currency_id": _positive_id(header["currency"]),
         "partner_id": _positive_id(header["partner"]),
-        "payment_type": "inbound" if header["kind"] == "out_invoice" else "outbound",
+        "payment_type": PAYMENT_DIRECTION[header["kind"]],
     }
 
     def lookup():
@@ -387,7 +392,7 @@ def _payment(
     payment_ids = entry["line_ids"]
     debit, credit = (
         (invoice_ids, payment_ids)
-        if header["kind"] == "out_invoice"
+        if PAYMENT_DIRECTION[header["kind"]] == "inbound"
         else (payment_ids, invoice_ids)
     )
     matches = target.call(
@@ -419,6 +424,10 @@ def documents(operation, config, companies, target, state):
     spec = config.get("cutover", {}).get("native_documents")
     if not spec:
         return {}
+    state.conn.execute(
+        """CREATE INDEX IF NOT EXISTS temp.stage_document
+           ON stage(company, entity, json_extract(payload,'$.document'), xid)"""
+    )
     report = {}
     for c in companies:
         if c["mode"] != "native":
@@ -487,7 +496,7 @@ def documents(operation, config, companies, target, state):
                                 "type_tax_use",
                             ],
                         )[tid]
-                        use = "sale" if h["kind"] == "out_invoice" else "purchase"
+                        use = "sale" if PAYMENT_DIRECTION[h["kind"]] == "inbound" else "purchase"
                         if (
                             tax["company_id"] != company
                             or tax["amount_type"] != "percent"

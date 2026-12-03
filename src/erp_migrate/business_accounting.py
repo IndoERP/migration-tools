@@ -28,6 +28,11 @@ def accounting(operation, config, company_cfg, target, state, metas):
     if eligible[child]["fields"].get("move_id/id", {}).get("ref") != parent:
         raise MigrationError("Ledger lines must resolve a header through move_id/id")
 
+    state.conn.execute(
+        """CREATE INDEX IF NOT EXISTS temp.stage_move
+           ON stage(company, entity, json_extract(payload,'$."move_id/id"'), xid)"""
+    )
+
     # A grouped document has a bounded memory footprint and cannot be split across HTTP requests.
     def children(xid):
         rows = list(

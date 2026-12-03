@@ -3,7 +3,7 @@
 import json
 from decimal import Decimal
 
-from .mapping import MigrationError, digest
+from .mapping import MigrationError, canonical, digest
 
 WIZARD = "stock.inventory.adjustment.new"
 
@@ -135,6 +135,135 @@ def _verify_value(state, config, company, stock_value, accounts):
         )
 
 
+def _variant_active(value):
+    if value is True or value in ("true", "True", "1"):
+        return True
+    if value is False or value in ("false", "False", "0"):
+        return False
+    raise MigrationError("Catalog variant has no explicit active flag")
+
+
+def validate_catalog(state, company, catalog, variant_entity):
+    members = {}
+    if variant_entity:
+        for batch in state.batches(company, variant_entity, 200):
+            for row in batch:
+                data = json.loads(row["payload"])
+                parent = _id(data["template"])
+                if parent is None:
+                    raise MigrationError("Catalog variant has no template")
+                count, archived = members.get(parent, (0, 0))
+                inactive = not _variant_active(data["active"])
+                members[parent] = count + 1, archived + int(inactive)
+    for batch in state.batches(company, catalog, 200):
+        for row in batch:
+            visible = str(json.loads(row["payload"])["variants"])
+            if variant_entity:
+                parent = _id(json.loads(row["source_key"])[0])
+                count, archived = members.pop(parent, (0, 0))
+                valid = count == 1 and (
+                    visible == "1" or (visible == "0" and archived == 1)
+                )
+            else:
+                valid = visible == "1"
+            if not valid:
+                raise MigrationError(
+                    "Template needs a configurable variant bridge; provide product attributes and variant crosswalk before loading"
+                )
+    if members:
+        raise MigrationError("Catalog variant references an absent source template")
+
+
+def _reconcile_variants(operation, state, target, company, variants, templates):
+    """Bind singleton children, including archived children hidden by default searches."""
+    fields = ["product_tmpl_id", "default_code", "barcode", "active"]
+    for batch in state.batches(company, variants, 200):
+        evidence = {}
+        for row in batch:
+            source = json.loads(row["payload"])
+            parent_key = canonical([str(_id(source["template"]))])
+            evidence[parent_key] = row, source
+        placeholders = ",".join("?" for _ in evidence)
+        query = f"SELECT source_key,xid FROM stage WHERE company=? AND entity=? AND source_key IN ({placeholders})"
+        parent_xids = dict(state.conn.execute(query, (company, templates, *evidence)))
+        if parent_xids.keys() != evidence.keys():
+            raise MigrationError("Missing source template for generated variant")
+        parent_ids = target.ids(company, "product.template", parent_xids.values())
+        if operation != "dry-run" and len(parent_ids) != len(evidence):
+            raise MigrationError("Missing target template for generated variant")
+        if not parent_ids:
+            continue
+        children = target.call(
+            company,
+            "product.product",
+            "search_read",
+            {
+                "domain": [["product_tmpl_id", "in", list(parent_ids.values())]],
+                "fields": ["id", *fields],
+                "limit": len(parent_ids) + 1,
+                "load": None,
+            },
+        )
+        by_parent = {_id(child["product_tmpl_id"]): child for child in children}
+        if set(by_parent) != set(parent_ids.values()) or len(children) != len(
+            parent_ids
+        ):
+            raise MigrationError(
+                "Each imported template must have exactly one generated target variant"
+            )
+        writes = {True: [], False: []}
+        bindings = []
+        for key, xid in parent_xids.items():
+            if xid not in parent_ids:
+                continue
+            row, source = evidence[key]
+            child = by_parent[parent_ids[xid]]
+            if any(
+                (child[field] or "") != (source[source_field] or "")
+                for field, source_field in (
+                    ("default_code", "sku"),
+                    ("barcode", "barcode"),
+                )
+            ):
+                raise MigrationError(
+                    "Generated variant SKU or barcode differs from source evidence"
+                )
+            prior = state.previous(company, row["xid"])
+            if prior and (
+                prior["target_id"] != child["id"]
+                or prior["checksum"] != row["checksum"]
+            ):
+                raise MigrationError(
+                    "Source variant or previously verified target binding changed"
+                )
+            expected = _variant_active(source["active"])
+            if child["active"] is not expected:
+                if prior or operation == "reconcile":
+                    raise MigrationError(
+                        "Generated variant activation differs from verified evidence"
+                    )
+                writes[expected].append(child["id"])
+            bindings.append((row, child["id"]))
+        if operation in ("dry-run", "reconcile"):
+            continue
+        for active, ids in writes.items():
+            if ids:
+                signature = digest([company, "variant-active", sorted(ids), active])
+                target.call(
+                    company,
+                    "product.product",
+                    "write",
+                    {"ids": ids, "vals": {"active": active}},
+                    state.delivery(company, signature),
+                )
+                rows = target.records(company, "product.product", ids, ["active"])
+                if any(row["active"] is not active for row in rows.values()):
+                    raise MigrationError("Generated variant activation failed readback")
+                state.finish_delivery(company, signature)
+        for row, rid in bindings:
+            state.note(row, "variant_linked", rid)
+
+
 def stock(operation, config, companies, target, state):
     settings = config.get("opening_stock")
     mixed = config.get("cutover", {}).get("valuation") == "ledger"
@@ -146,12 +275,13 @@ def stock(operation, config, companies, target, state):
     for c in companies:
         company = c["target"]
         if catalog:
-            for batch in state.batches(company, catalog, 200):
-                for row in batch:
-                    if str(json.loads(row["payload"])["variants"]) != "1":
-                        raise MigrationError(
-                            "Template needs a configurable variant bridge; provide product attributes and variant crosswalk before loading"
-                        )
+            variant_entity = config["cutover"].get("simple_catalog_variants")
+            validate_catalog(state, company, catalog, variant_entity)
+            templates = config["cutover"].get("simple_catalog_templates")
+            if templates and variant_entity:
+                _reconcile_variants(
+                    operation, state, target, company, variant_entity, templates
+                )
         if trade and c["mode"] == "opening":
             currency = _id(
                 target.records(company, "res.company", [company], ["currency_id"])[
