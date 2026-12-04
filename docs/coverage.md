@@ -70,3 +70,7 @@ The bank-history adapter accepts staged original bank transactions with a verifi
 ### Issued invoice tax accounts
 
 On ERPForAll Accounting 1.38 and later, an Accounting Manager can register a complete issued tax ledger on its staged invoice or bill. Call `erp_migrate.issued_tax.adopt_issued_tax_items` before the first commercial header edit. Each `IssuedTaxItem` identifies the original journal item, tax, repartition, posting account and currency, together with signed company and document amounts. Resolve the original document and journal item external IDs during staging. Ordinary posting then retains the verified tax accounts. The adapter reads the ledger and native receipt after each call and supports replay on the posted document. The native integration suite verifies that a newly issued bill continues to use the current tax configuration.
+
+### Historical invoice counterparty
+
+Accounting 1.41 can post a staged issued invoice whose financial items identify a different ledger counterparty from the billing contact. Supply an `IssuedLedgerParty` to `post_issued_installments` with both qualified partner references, the original financial item identities, and a SHA-256 digest of the original evidence. The adapter verifies each identity, the receiving bank and the native receipt on posting and replay. Synthetic contract tests exercise the adapter and reject substituted evidence.

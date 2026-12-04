@@ -6,7 +6,6 @@ import pytest
 from erp_migrate.issued_installments import IssuedInstallment, post_issued_installments
 from erp_migrate.mapping import MigrationError
 
-
 ROWS = [
     IssuedInstallment("sample.first", 21, "2026-03-10", "50", "25"),
     IssuedInstallment("sample.next", 22, "2026-03-10", "100", "50"),
@@ -195,3 +194,51 @@ def test_archive_commercial_parent_checks_all_items_without_changing_address_or_
     assert post(original) == first
     assert (t.doc["partner_id"], t.doc["partner_bank_id"]) == (71, 90)
     assert all(r["partner_id"] == 70 for r in t.lines.values())
+
+
+def test_issued_unrelated_ledger_party_requires_both_aliases_and_archived_evidence():
+    from erp_migrate.issued_installments import IssuedLedgerParty
+
+    class LedgerTarget(ParentTarget):
+        def call(self, company, model, method, body, key):
+            assert method == "action_post_with_issued_ledger_party"
+            assert body["ledger_party_ref"] == "sample.parent"
+            super().call(
+                company, model, "action_post_with_issued_commercial_parent", body, key
+            )
+            source = self.doc["issued_installments"]["source"]
+            source["ledger_party"] = source.pop("commercial_parent") | {
+                "billing_ref": body["billing_contact_ref"],
+                "source_sha256": body["source_sha256"],
+            }
+
+    t = LedgerTarget()
+    t.partners[71].update(parent_id=None, commercial_partner_id=71)
+    t.aliases["sample.address"] = 71
+    evidence = IssuedLedgerParty(
+        "sample.parent",
+        70,
+        71,
+        90,
+        {"sample.first": 21, "sample.next": 22, "sample.product": 23},
+        "sample.address",
+        "a" * 64,
+    )
+
+    def post(party):
+        return post_issued_installments(
+            t, 5, "sample.invoice", 8, 9, "2026-02-15", ROWS, ledger_party=party
+        )
+
+    for invalid in (
+        replace(evidence, source_sha256="X" * 64),
+        replace(evidence, billing_contact_ref="sample.parent"),
+        replace(evidence, billing_contact_ref="sample.unknown"),
+        replace(evidence, financial_items={"sample.first": 21}),
+    ):
+        with pytest.raises(MigrationError):
+            post(invalid)
+    assert t.calls == 0
+    receipt = post(evidence)
+    assert receipt == post(evidence)
+    assert receipt["source"]["ledger_party"]["source_sha256"] == evidence.source_sha256

@@ -1,5 +1,6 @@
 """Post a staged commercial document on the exact settlement items of its original schedule."""
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -18,7 +19,7 @@ class IssuedInstallment:
 
 
 @dataclass(frozen=True)
-class IssuedCommercialParent:
+class _IssuedParty:
     external_id: str
     target_id: int
     billing_contact_id: int
@@ -26,9 +27,20 @@ class IssuedCommercialParent:
     financial_items: dict[str, int]
 
 
-def _check_commercial_parent(target, company, document_id, evidence, *, posted):
-    if not isinstance(evidence, IssuedCommercialParent):
-        raise MigrationError("Expected identified original commercial-parent evidence")
+@dataclass(frozen=True)
+class IssuedCommercialParent(_IssuedParty):
+    """A billing address's verified direct commercial parent."""
+
+
+@dataclass(frozen=True)
+class IssuedLedgerParty(_IssuedParty):
+    """A separately identified counterparty on every financial line of an issued invoice."""
+
+    billing_contact_ref: str
+    source_sha256: str
+
+
+def _check_party(target, company, document_id, evidence, *, posted):
     mapping = evidence.financial_items
     if (
         not isinstance(mapping, dict)
@@ -52,9 +64,20 @@ def _check_commercial_parent(target, company, document_id, evidence, *, posted):
         raise MigrationError(
             "Invalid original commercial party or financial item identities"
         )
+    parties_by_ref = {evidence.external_id: evidence.target_id}
+    if isinstance(evidence, IssuedLedgerParty):
+        if (
+            not _qualified(evidence.billing_contact_ref)
+            or evidence.billing_contact_ref == evidence.external_id
+            or not isinstance(evidence.source_sha256, str)
+            or not re.fullmatch("[0-9a-f]{64}", evidence.source_sha256)
+        ):
+            raise MigrationError(
+                "Expected distinct billing identity and SHA-256 of the issued evidence"
+            )
+        parties_by_ref[evidence.billing_contact_ref] = evidence.billing_contact_id
     if (
-        target.ids(company, "res.partner", [evidence.external_id])
-        != {evidence.external_id: evidence.target_id}
+        target.ids(company, "res.partner", list(parties_by_ref)) != parties_by_ref
         or target.ids(company, "account.move.line", list(mapping)) != mapping
     ):
         raise MigrationError(
@@ -68,20 +91,26 @@ def _check_commercial_parent(target, company, document_id, evidence, *, posted):
     )
     address = partners.get(evidence.billing_contact_id, {})
     parent = partners.get(evidence.target_id, {})
-    if (
+    if isinstance(evidence, IssuedCommercialParent) and (
         (
             address.get("parent_id"),
             address.get("commercial_partner_id"),
             parent.get("commercial_partner_id"),
         )
         != (evidence.target_id,) * 3
+    ):
+        raise MigrationError(
+            "The archived party is not this billing address's direct commercial parent"
+        )
+    if (
+        set(partners) != {evidence.target_id, evidence.billing_contact_id}
         or evidence.billing_contact_id == evidence.target_id
         or any(
             x.get("company_id") not in (None, False, company) for x in [parent, address]
         )
     ):
         raise MigrationError(
-            "The archived party is not this billing address's direct commercial parent"
+            "Expected different billing and ledger parties visible in this company"
         )
     doc = target.records(
         company,
@@ -194,7 +223,19 @@ def post_issued_installments(
     installments,
     *,
     commercial_parent=None,
+    ledger_party=None,
 ):
+    if commercial_parent is not None and not isinstance(
+        commercial_parent, IssuedCommercialParent
+    ):
+        raise MigrationError("Expected identified original commercial-parent evidence")
+    if ledger_party is not None and (
+        commercial_parent is not None or not isinstance(ledger_party, IssuedLedgerParty)
+    ):
+        raise MigrationError(
+            "Supply one original ledger-party or commercial-parent proof"
+        )
+    party = commercial_parent if commercial_parent is not None else ledger_party
     schedule = list(installments)
     _date(due)
     if not 1 <= len(schedule) <= 200 or any(
@@ -287,19 +328,21 @@ def post_issued_installments(
 
     before, _ = read()
     action = "action_post_with_issued_installments"
-    if commercial_parent is not None:
-        _check_commercial_parent(
-            target,
-            company,
-            document_id,
-            commercial_parent,
-            posted=before.get("state") == "posted",
+    if party is not None:
+        _check_party(
+            target, company, document_id, party, posted=before.get("state") == "posted"
         )
-        action = "action_post_with_issued_commercial_parent"
-        body.update(
-            commercial_parent_ref=commercial_parent.external_id,
-            financial_line_refs=sorted(commercial_parent.financial_items),
-        )
+        body["financial_line_refs"] = sorted(party.financial_items)
+        if ledger_party is not None:
+            action = "action_post_with_issued_ledger_party"
+            body.update(
+                ledger_party_ref=party.external_id,
+                billing_contact_ref=party.billing_contact_ref,
+                source_sha256=party.source_sha256,
+            )
+        else:
+            action = "action_post_with_issued_commercial_parent"
+            body["commercial_parent_ref"] = party.external_id
     target.call(
         company,
         "account.move",
@@ -328,21 +371,25 @@ def post_issued_installments(
         raise MigrationError(
             "Posted document lacks a matching original schedule receipt"
         )
-    if commercial_parent is not None:
-        _check_commercial_parent(
-            target, company, document_id, commercial_parent, posted=True
-        )
+    if party is not None:
+        _check_party(target, company, document_id, party, posted=True)
         expected = {
-            "ref": commercial_parent.external_id,
-            "id": commercial_parent.target_id,
-            "items": commercial_parent.financial_items,
+            "ref": party.external_id,
+            "id": party.target_id,
+            "items": party.financial_items,
         }
+        receipt_field = "commercial_parent"
+        if ledger_party is not None:
+            receipt_field = "ledger_party"
+            expected.update(
+                billing_ref=party.billing_contact_ref, source_sha256=party.source_sha256
+            )
         if (
-            receipt.get("commercial_parent") != expected
-            or receipt.get("beneficiary_id") != commercial_parent.beneficiary_id
-            or receipt.get("partner_id") != commercial_parent.billing_contact_id
+            receipt.get(receipt_field) != expected
+            or receipt.get("beneficiary_id") != party.beneficiary_id
+            or receipt.get("partner_id") != party.billing_contact_id
         ):
-            raise MigrationError("The archived commercial-parent receipt differs")
+            raise MigrationError("The archived counterparty receipt differs")
     for s in schedule:
         detail = receipt["installments"][s.external_id]
         if (
