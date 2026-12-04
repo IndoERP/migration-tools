@@ -22,7 +22,7 @@ def make_server(
         return invoke
 
     for operation, description in OPERATIONS.items():
-        writes = operation in {"apply", "resume", "restore-originals"}
+        writes = operation in {"apply", "resume", "restore-originals", "adopt-recognition"}
         server.add_tool(
             operation_tool(operation),
             name=operation.replace("-", "_"),

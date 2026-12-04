@@ -7,6 +7,7 @@ from pathlib import Path
 
 OPERATIONS = {
     "restore-originals": "Stream and verify original files on their authorized target records.",
+    "adopt-recognition": "Bind issued deferred recognition schedules to their original journals.",
     "audit-analytic": "Compare issued analytic facts with their live posted economic dimensions.",
     "prepare-analytic": "Project company-scoped analytic allocations from frozen records.",
     "audit-payroll": "Compare booked header controls with rule lines across each source structure.",
@@ -89,6 +90,10 @@ def dispatch(
         from .payroll import prepare
 
         return prepare(project, company, audit=operation == "audit-payroll")
+    if operation == "adopt-recognition":
+        from .recognition import restore
+
+        return restore(project, company)
     if operation == "audit-analytic":
         from .analytic_audit import audit
 
