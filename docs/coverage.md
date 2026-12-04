@@ -60,3 +60,7 @@ export ERP_MIGRATE_PAYROLL_TEST_TOKEN="$ERP_TOKEN"
 export ERP_MIGRATE_PAYROLL_TEST_COMPANY=1
 python -m pytest -q tests/test_payroll_live.py
 ```
+
+### Original domestic allocations
+
+`erp_migrate.original_allocations.restore_open_allocations` accepts identified, posted journal items, the original debit and credit amounts, the maximum item date, and evidence that the source has no full settlement. Use one company and ledger account per call on ERPForAll Accounting 1.34 or later. The service applies the issued amount even when both items have larger balances. Each native batch commits atomically and binds the original reference to its match. If interrupted, submit the same evidence again. The adapter reads back both journal item IDs, the company, date and three amounts on every run.
