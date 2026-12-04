@@ -64,3 +64,5 @@ python -m pytest -q tests/test_payroll_live.py
 ### Original domestic allocations
 
 `erp_migrate.original_allocations.restore_open_allocations` accepts identified, posted journal items, the original debit and credit amounts, the maximum item date, and evidence that the source has no full settlement. Use one company and ledger account per call on ERPForAll Accounting 1.34 or later. The service applies the issued amount even when both items have larger balances. Each native batch commits atomically and binds the original reference to its match. If interrupted, submit the same evidence again. The adapter reads back both journal item IDs, the company, date and three amounts on every run.
+
+The bank-history adapter accepts staged original bank transactions with a verified journal and liquidity item on Accounting 1.37 or later. Provide the original suspense item for a posted transaction that the source still shows as open. The adapter checks stable aliases, the bank party, currency, date and signed amount, then reads the receipt and reconciliation status back. The posted journal keeps its separate header party.
