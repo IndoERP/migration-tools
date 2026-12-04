@@ -43,7 +43,7 @@ Use `status` for local checkpoints and `resume` after an interruption. Preserve 
 | Oracle Fusion | [Suppliers via REST](examples/oracle/api.yaml) and [CSV export](examples/oracle/file.yaml) |
 | Dynamics 365 F&O | [CustomersV3 via OData](examples/dynamics/api.yaml) and [CSV export](examples/dynamics/file.yaml) |
 
-See [source adapters](docs/sources.md), [project schema and cutover](docs/cutover.md), [sales, purchase and native inventory](docs/trade.md), [enterprise exports](docs/enterprise.md), [Employee migration](docs/employee.md), [payroll history and contracts](docs/payroll.md), [cutover acceptance controls](docs/acceptance.md), [verification coverage](docs/coverage.md) and [bundled profiles](src/erp_migrate/profiles). The source model and module inventory determines compatibility on each installation. Treat a similar field name as a candidate for review.
+See [source adapters](docs/sources.md), [project schema and cutover](docs/cutover.md), [sales, purchase and native inventory](docs/trade.md), [enterprise exports](docs/enterprise.md), [Employee migration](docs/employee.md), [payroll history and contracts](docs/payroll.md), [posted analytic fact reconciliation](docs/analytic-audit.md), [cutover acceptance controls](docs/acceptance.md), [verification coverage](docs/coverage.md) and [bundled profiles](src/erp_migrate/profiles). The source model and module inventory determines compatibility on each installation. Treat a similar field name as a candidate for review.
 
 ## For agents
 

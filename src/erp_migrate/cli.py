@@ -7,6 +7,7 @@ from pathlib import Path
 
 OPERATIONS = {
     "restore-originals": "Stream and verify original files on their authorized target records.",
+    "audit-analytic": "Compare issued analytic facts with their live posted economic dimensions.",
     "prepare-analytic": "Project company-scoped analytic allocations from frozen records.",
     "audit-payroll": "Compare booked header controls with rule lines across each source structure.",
     "prepare-payroll": "Prepare a private Odoo 16 payroll rule and tax classification inventory.",
@@ -88,6 +89,10 @@ def dispatch(
         from .payroll import prepare
 
         return prepare(project, company, audit=operation == "audit-payroll")
+    if operation == "audit-analytic":
+        from .analytic_audit import audit
+
+        return audit(project, company)
     if operation == "prepare-analytic":
         from .analytic_projection import prepare
 

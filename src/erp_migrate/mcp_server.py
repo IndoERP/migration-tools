@@ -32,6 +32,7 @@ def make_server(
                 and operation
                 not in {
                     "prepare-analytic",
+                    "audit-analytic",
                     "prepare-opening",
                     "prepare-trade",
                     "prepare-enterprise",

@@ -102,12 +102,12 @@ def _json(line):
     return json.loads(line, object_pairs_hook=_unique, parse_float=Decimal)
 
 
-def prepare(project, company=None):
-    """Publish an atomic JSONL projection for exactly one reviewed source and target company."""
+def scoped_input(project, company, section):
+    """Read the scoped project paths and its reviewed one-to-one account crosswalk."""
     project = Path(project).resolve()
-    config = load_project(project).get("analytic_projection")
+    config = load_project(project).get(section)
     if not isinstance(config, dict):
-        raise MigrationError("An analytic_projection project section is required")
+        raise MigrationError(f"A {section} project section is required")
     scope = (_id(config.get("source_company")), _id(config.get("target_company")))
     if company is not None and company != scope[1]:
         raise MigrationError(
@@ -152,6 +152,12 @@ def prepare(project, company=None):
             )
         accounts[source] = target, root
         targets.add(target)
+    return scope, paths, crosswalk, accounts
+
+
+def prepare(project, company=None):
+    """Publish an atomic JSONL projection for exactly one reviewed source and target company."""
+    scope, paths, _, accounts = scoped_input(project, company, "analytic_projection")
     count = 0
     seen = set()
     output = paths["output"]
