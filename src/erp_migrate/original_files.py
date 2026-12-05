@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from .local_http import local_client_options, loopback_address
-from .mapping import MigrationError, digest, load_project
+from .mapping import MigrationError, checkpoint_binding, digest, load_project
 from .state import State
 
 RECEIPT = "hr.expense.history.receipt"
@@ -115,7 +115,7 @@ def receipt_rpc(client, company, method, body, *, write=False):
     return checked(response).json()
 
 
-def verify_receipt(client, csrf, company, row, path, old):
+def verify_receipt(client, csrf, company, row, path, old, *, verify_only=False, before_write=None):
     parent = row["owner_id"]
     sha, size = row["sha256"], row["size"]
     if (
@@ -166,12 +166,16 @@ def verify_receipt(client, csrf, company, row, path, old):
         file_digest(iter(lambda: data.read(CHUNK), b""), size, sha)
         owner = read_owner()
         attachment = owner["attachment_id"]
-        if old and (not owner["content_verified"] or attachment != old["target_id"]):
+        if old and old["phase"] != "pending" and (not owner["content_verified"] or attachment != old["target_id"]):
             raise MigrationError("Previously verified receipt attachment has changed")
         already = owner["content_verified"] and bool(attachment)
         if not already:
+            if verify_only:
+                raise MigrationError("Original attachment is incomplete; verification cannot restore it")
             if attachment or (owner["content_verified"] and size):
                 raise MigrationError("Receipt has incompatible existing content")
+            if before_write is not None:
+                before_write()
             if size:
                 data.seek(0)
                 stage = checked(
@@ -222,19 +226,7 @@ def verify_receipt(client, csrf, company, row, path, old):
     return attachment, already
 
 
-def restore(project, selected_company=None):
-    project = Path(project).resolve()
-    config = load_project(project)
-    options = config.get("original_files")
-    if not isinstance(options, dict):
-        raise MigrationError("Configure original_files for this project")
-    if not all(
-        isinstance(options.get(k), str) and options[k]
-        for k in ("manifest", "directory", "login_env", "password_env")
-    ):
-        raise MigrationError(
-            "Configure the original file paths and credential environment names"
-        )
+def receipt_scope(config, selected_company):
     target = config.get("target")
     if (
         not isinstance(target, dict)
@@ -261,22 +253,93 @@ def restore(project, selected_company=None):
     companies = {c["target"] for c in mappings}
     if selected_company is not None and selected_company not in companies:
         raise MigrationError("The selected company is outside the project")
-    manifest = project.parent / options["manifest"]
-    root = (project.parent / options["directory"]).resolve(strict=True)
     namespace = digest(
         ["original-files-v1", config["source_id"], target["url"], target["database"]]
     )
+    return (
+        namespace,
+        companies,
+        companies if selected_company is None else {selected_company},
+    )
+
+
+def brief_status(config, project, selected_company):
+    namespace, _, selected = receipt_scope(config, selected_company)
     state = State(
         project.parent / config.get("state_path", ".migration-tools/state.sqlite3"),
         namespace,
+        read_only=True,
+    )
+    try:
+        state.conn.execute("BEGIN")
+        summary = state.brief(
+            sorted(selected), checkpoint_binding(config), config["target"]["database"]
+        )
+        if summary["next_check"] in ("dry-run", "reconcile"):
+            summary["next_check"] = "verify-originals"
+        return summary
+    finally:
+        state.close()
+
+
+def restore(project, selected_company=None, *, verify_only=False):
+    project = Path(project).resolve()
+    config = load_project(project)
+    options = config.get("original_files")
+    if not isinstance(options, dict) or not all(
+        isinstance(options.get(k), str) and options[k]
+        for k in ("manifest", "directory", "login_env", "password_env")
+    ):
+        raise MigrationError(
+            "Configure the original file paths and credential environment names"
+        )
+    namespace, companies, selected = receipt_scope(config, selected_company)
+    target = config["target"]
+    manifest = project.parent / options["manifest"]
+    root = (project.parent / options["directory"]).resolve(strict=True)
+    binding = checkpoint_binding(config)
+    state = State(
+        project.parent / config.get("state_path", ".migration-tools/state.sqlite3"),
+        namespace,
+        read_only=verify_only,
     )
     counts = {"verified": 0, "existing": 0, "bytes": 0}
     try:
         with (
-            state.exclusive(),
+            (nullcontext() if verify_only else state.exclusive()),
             manifest.open(encoding="utf-8") as stream,
             browser(target, options) as (client, csrf),
         ):
+            if (
+                not verify_only
+                or binding
+                or any(state.run_evidence(c) for c in selected)
+            ):
+                # Fingerprint the same open file used below. Verify never upgrades a ledger.
+                stamp = hashlib.sha256()
+                totals = dict.fromkeys(companies, 0)
+                for line in stream:
+                    stamp.update(line.encode())
+                    company = json.loads(line)["company"]
+                    if type(company) is not int or company not in companies:
+                        raise MigrationError(
+                            "Original receipt company is outside the project"
+                        )
+                    totals[company] += 1
+                stream.seek(0)
+                with state.conn:
+                    state.conn.execute("BEGIN")
+                    for c in selected:
+                        if verify_only:
+                            old_run = state.run_evidence(c)
+                            if old_run and json.loads(old_run["scope"] or "null") != (
+                                [*binding, stamp.hexdigest()] if binding else None
+                            ):
+                                raise MigrationError(
+                                    "Checkpoint snapshot or target generation changed"
+                                )
+                        else:
+                            state.begin_run(c, binding, totals[c], source_digest=stamp.hexdigest())
             for line in stream:
                 row = json.loads(line)
                 company = row["company"]
@@ -306,24 +369,32 @@ def restore(project, selected_company=None):
                     raise MigrationError(
                         "Original receipt identity or evidence changed since verification"
                     )
+                record = {
+                    "company": company,
+                    "xid": xid,
+                    "entity": RECEIPT,
+                    "source_key": xid,
+                    "checksum": signature,
+                    "payload": None,
+                }
                 attachment, already = verify_receipt(
-                    client, csrf, company, row, path, old
+                    client,
+                    csrf,
+                    company,
+                    row,
+                    path,
+                    old,
+                    verify_only=verify_only,
+                    before_write=lambda r=record: state.note(r, "pending"),
                 )
-                state.note(
-                    {
-                        "company": company,
-                        "xid": xid,
-                        "entity": RECEIPT,
-                        "source_key": xid,
-                        "checksum": signature,
-                        "payload": None,
-                    },
-                    "verified",
-                    attachment,
-                )
+                if not verify_only:
+                    state.note(record, "verified", attachment)
                 counts["verified"] += 1
                 counts["existing"] += int(already)
                 counts["bytes"] += row["size"]
+            if not verify_only:
+                for c in selected:
+                    state.finish_run(c)
     except httpx.HTTPError as exc:
         raise MigrationError(
             "Original-file transport interrupted. Resume with the same manifest."
@@ -334,4 +405,4 @@ def restore(project, selected_company=None):
         ) from exc
     finally:
         state.close()
-    return {"version": 1, "operation": "restore-originals", **counts}
+    return {"version": 1, "operation": "verify-originals" if verify_only else "restore-originals", **counts}

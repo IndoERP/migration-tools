@@ -5,6 +5,8 @@ description: Discover, map, rehearse, migrate, and reconcile a source ERP into E
 
 # ERPForAll migration
 
+For a returning project, first call `status_brief` or `erp-migrate -p PROJECT status --brief`. Expand only the affected company or entity. Treat absent generation, time or plan counts as unknown. Use `verify-originals` for attachment readback; `restore-originals` and `resume` can write.
+
 1. Scope the frozen source, target, companies, cutoff, currencies, and mode. Get the source schema through inventory and inspect-source. Use the operator’s named odoo-rust-mcp connection for Odoo. Collect technical metadata ahead of customer data.
 2. Copy an appropriate source example into a private working directory. Keep a stable source_id across reruns. For Odoo, inventory installed modules and custom fields. Check field type, relation and company scope against the runtime target and erpforall-knowledge-graph.
 3. Run discover, map and plan. Review unmapped fields, similar-name suggestions and excluded rows. Distinguish a company's own records from shared partners and products. For a custom addon gap use erpforall-for-odoo-developers and the ERPForAll addon skill named by the missing feature.

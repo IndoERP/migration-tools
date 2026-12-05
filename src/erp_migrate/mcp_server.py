@@ -43,6 +43,11 @@ def make_server(
         )
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def status_brief() -> dict:
+        """Read a compact local handoff: receipt phases, evidence time, scope and next check."""
+        return dispatch("status", project, company=company, brief=True)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def inspect_source(entity: str) -> dict:
         """Read a source entity's schema, relations and custom fields before mapping."""
         return dispatch("inspect-source", project, company=company, entity=entity)

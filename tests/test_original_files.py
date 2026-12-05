@@ -149,12 +149,16 @@ def test_large_original_recovered_after_lost_ack(tmp_path, monkeypatch):
     with pytest.raises(MigrationError, match="Resume"):
         dispatch("restore-originals", project, company=4)
     assert server.attached
+    handoff = dispatch("status", project, company=4, brief=True)
+    assert handoff["phases"] == {"pending": 1} and handoff["blocker"]
+    assert handoff["planned"] == 1
     for _ in range(2):
         result = dispatch("restore-originals", project, company=4)
         assert result["verified"] == result["existing"] == 1 and result["bytes"] == len(
             server.data
         )
     assert server.stages == 1 and server.logouts == 3
+    assert dispatch("status", project, company=4, brief=True)["phases"] == {"verified": 1}
     state = tmp_path / ".migration-tools/state.sqlite3"
     with sqlite3.connect(state) as conn:
         assert conn.execute("SELECT phase,target_id FROM records").fetchall() == [
@@ -221,4 +225,32 @@ def test_duplicate_source_identity_is_reported(tmp_path, monkeypatch):
     (tmp_path / "manifest").write_text("\n".join([json.dumps(row)] * 2))
     with pytest.raises(MigrationError, match="Duplicate source key"):
         dispatch("restore-originals", project)
+    assert server.stages == 1
+
+
+@pytest.mark.parametrize("data", [b"", b"original"])
+def test_verify_only_never_binds_or_checkpoints(tmp_path, monkeypatch, data):
+    project, _, server = setup(tmp_path, monkeypatch, data)
+    with pytest.raises(MigrationError, match="verification cannot restore"):
+        dispatch("verify-originals", project)
+    assert not server.attached and server.stages == 0
+    server.attached = True
+    assert dispatch("verify-originals", project)["verified"] == 1
+    assert not (tmp_path / ".migration-tools").exists()
+
+
+def test_original_generation_binding_survives_restart(tmp_path, monkeypatch):
+    project, _, server = setup(tmp_path, monkeypatch, b"receipt")
+    cfg = yaml.safe_load(project.read_text())
+    cfg["checkpoint"] = {
+        "source_snapshot": "freeze-a",
+        "target_generation": "candidate-a",
+    }
+    project.write_text(yaml.safe_dump(cfg))
+    dispatch("restore-originals", project)
+    cfg["checkpoint"]["target_generation"] = "live-b"
+    project.write_text(yaml.safe_dump(cfg))
+    for operation in ("restore-originals", "verify-originals"):
+        with pytest.raises(MigrationError, match="target generation changed"):
+            dispatch(operation, project)
     assert server.stages == 1

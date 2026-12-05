@@ -497,6 +497,93 @@ def test_readonly_operation_does_not_bind_an_unused_company(project):
     assert engine.run("archive search", path, company=1)["result"]
 
 
+def test_offline_brief_and_frozen_resume(project, monkeypatch):
+    path, cfg, source, server = project
+    cfg["checkpoint"] = {"source_snapshot": "freeze-1", "target_generation": "test-1"}
+    path.write_text(yaml.safe_dump(cfg))
+    with monkeypatch.context() as offline:
+        offline.setattr(engine, "open_source", lambda *_: pytest.fail("opened source"))
+        offline.setattr(engine, "Target", lambda *_: pytest.fail("opened target"))
+        assert engine.run("status", path, brief=True)["planned"] is None
+    assert not (
+        path.parent / cfg.get("state_path", ".migration-tools/state.sqlite3")
+    ).exists()
+    engine.run("apply", path, company=2)
+    brief = engine.run("status", path, brief=True, company=2)
+    assert (
+        brief["target_generation"] == "test-1"
+        and brief["planned"] > 0
+        and brief["last_run_at"]
+    )
+    source.tables["partner"].append(
+        {"id": 123, "company": "B", "title": "Another source"}
+    )
+    loads = len(server.loads)
+    with pytest.raises(MigrationError, match="snapshot or target generation changed"):
+        engine.run("resume", path, company=2)
+    assert len(server.loads) == loads
+
+
+def test_legacy_checkpoint_has_unknown_generation(project):
+    path, cfg, _, _ = project
+    engine.run("apply", path, company=1)
+    import sqlite3
+
+    with sqlite3.connect(
+        path.parent / cfg.get("state_path", ".migration-tools/state.sqlite3")
+    ) as db:
+        db.execute("drop table run_evidence")
+    brief = engine.run("status", path, brief=True, company=1)
+    assert (
+        brief["phases"]
+        and brief["last_run_at"] is None
+        and brief["target_generation"] is None
+    )
+    cfg["checkpoint"] = {"source_snapshot": "new", "target_generation": "test"}
+    path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(MigrationError, match="Legacy receipts"):
+        engine.run("resume", path, company=1)
+
+
+def test_reconcile_reuses_batch_ids_without_a_prior_receipt(project, monkeypatch):
+    path, cfg, source, server = project
+    source.tables["invoice"] = [
+        dict(source.tables["invoice"][0], id=str(i)) for i in range(12)
+    ]
+    engine.run("apply", path, company=2)
+    cfg["state_path"] = "fresh.sqlite"
+    path.write_text(yaml.safe_dump(cfg))
+    lookup = server.ids
+    invoice_batches = []
+
+    def count(company, model, ids):
+        if model == "test.invoice" and ids != [
+            "__import__.migration_tools_access_probe"
+        ]:
+            invoice_batches.append(len(ids))
+        return lookup(company, model, ids)
+
+    monkeypatch.setattr(server, "ids", count)
+    result = engine.run("reconcile", path, company=2)
+    assert result["entities"]["2/invoices"]["sums"]["amount"]["target"] == "144.00"
+    assert invoice_batches == [12]
+
+
+@pytest.mark.anyio
+async def test_status_brief_cli_mcp_parity(project, capsys):
+    import json
+
+    from erp_migrate import cli
+    from erp_migrate.mcp_server import make_server
+
+    path, _, _, _ = project
+    assert cli.main(["-p", str(path), "--company", "2", "status", "--brief"]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    (message,) = await make_server(path, 2).call_tool("status_brief", {})
+    structured = json.loads(message.text)
+    assert structured == expected and structured["companies"] == 1
+
+
 def test_receipt_group_is_atomic_persistent_and_preserves_known_target_ids(tmp_path):
     import sqlite3
 

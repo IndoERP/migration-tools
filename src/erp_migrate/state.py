@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -29,17 +30,40 @@ CREATE TABLE IF NOT EXISTS deliveries (
     namespace TEXT, company INTEGER, signature TEXT, token TEXT NOT NULL,
     PRIMARY KEY(namespace, company, signature)
 );
+CREATE TABLE IF NOT EXISTS run_evidence (
+    namespace TEXT, company INTEGER, scope TEXT, planned INTEGER NOT NULL,
+    at TEXT NOT NULL, complete INTEGER NOT NULL, PRIMARY KEY(namespace,company)
+);
 """
 
 
 class State:
-    def __init__(self, path, namespace):
+    def __init__(self, path, namespace, *, read_only=False):
         self.namespace = namespace
         self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.conn = self._connect(path)
+        existing = read_only and path.exists()
+        if read_only:
+            self.conn = (
+                sqlite3.connect(
+                    path.resolve().as_uri() + "?mode=ro", uri=True, isolation_level=None
+                )
+                if existing
+                else sqlite3.connect(":memory:", isolation_level=None)
+            )
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.conn = self._connect(path)
+        if (
+            existing
+            and not self.conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        ):
+            # Accept an empty pre-created ledger without initializing the operator's file.
+            self.conn.close()
+            self.conn = sqlite3.connect(":memory:", isolation_level=None)
+            existing = False
         self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(DDL)
+        if not existing:
+            self.conn.executescript(DDL)
         # The staging table lives only for this invocation. Raw rows are never logged.
         self.conn.execute("""CREATE TEMP TABLE stage (
             company INTEGER, entity TEXT, xid TEXT, source_key TEXT, payload TEXT, checksum TEXT,
@@ -144,6 +168,88 @@ class State:
             "SELECT * FROM records WHERE namespace=? AND company=? AND xid=?",
             (self.namespace, company, xid),
         ).fetchone()
+
+    def run_evidence(self, company):
+        # Older ledgers remain readable without upgrading them in a status check.
+        if not self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_evidence'"
+        ).fetchone():
+            return None
+        return self.conn.execute(
+            "SELECT * FROM run_evidence WHERE namespace=? AND company=?",
+            (self.namespace, company),
+        ).fetchone()
+
+    def brief(self, companies, binding, database):
+        phases = Counter()
+        runs = []
+        for company in companies:
+            for row in self.status(company):
+                phases[row["phase"]] += row["count"]
+            runs.append(self.run_evidence(company))
+        proven = bool(binding) and all(
+            r and r["scope"] and json.loads(r["scope"])[:2] == list(binding)
+            for r in runs
+        )
+        planned = sum(r["planned"] for r in runs) if all(runs) else None
+        blocker = None
+        if (binding or any(r and r["scope"] for r in runs)) and not proven and phases:
+            blocker = "checkpoint scope not proven for the selection"
+        elif phases["pending"] or phases["rejected"]:
+            blocker = "unconfirmed or rejected receipts"
+        if blocker:
+            next_check = "inspect checkpoint and reconcile the target"
+        elif any(r and not r["complete"] for r in runs):
+            next_check = "inspect the interrupted run and reconcile the target"
+        elif not phases:
+            next_check = "dry-run"
+        else:
+            next_check = "reconcile"
+        return {
+            "target_database": database,
+            "companies": len(companies),
+            "phases": dict(phases),
+            "planned": planned,
+            "blocker": blocker,
+            "without_receipt": planned - phases.total()
+            if planned is not None and planned >= phases.total()
+            else None,
+            "last_run_at": max((r["at"] for r in runs if r), default=None),
+            "source_snapshot": binding[0] if proven else None,
+            "target_generation": binding[1] if proven else None,
+            "next_check": next_check,
+        }
+
+    def begin_run(self, company, binding, planned, *, source_digest=None):
+        if binding is not None and source_digest is None:
+            fingerprint = hashlib.sha256()
+            for row in self.conn.execute(
+                "SELECT entity,xid,checksum FROM stage WHERE company=? ORDER BY entity,xid",
+                (company,),
+            ):
+                fingerprint.update((canonical(list(row)) + "\n").encode())
+            source_digest = fingerprint.hexdigest()
+        scope = canonical([*binding, source_digest]) if binding else None
+        old = self.run_evidence(company)
+        if old and old["scope"] != scope:
+            raise MigrationError(
+                "Checkpoint snapshot or target generation changed; use a separate state path"
+            )
+        if scope and not old and self.status(company):
+            raise MigrationError(
+                "Legacy receipts have no snapshot or target generation; reconcile in a separate state path"
+            )
+        self.conn.execute(
+            """INSERT OR REPLACE INTO run_evidence VALUES(?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),0)""",
+            (self.namespace, company, scope, planned),
+        )
+
+    def finish_run(self, company):
+        self.conn.execute(
+            """UPDATE run_evidence SET complete=1,at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+               WHERE namespace=? AND company=?""",
+            (self.namespace, company),
+        )
 
     def note(self, row, phase, target_id=None):
         self.conn.execute(

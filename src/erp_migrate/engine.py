@@ -469,7 +469,7 @@ def _batch(target, state, c, e, meta, batch, operation):
             "to_load": len(pending),
             "loaded": 0,
             "warnings": 0,
-        }, records
+        }, {xid: records[rid] for xid, rid in ids.items()} if verifying else records
     state.note_many(checked, "verified")
     warnings = 0
     if pending:
@@ -622,18 +622,9 @@ def _execute(operation, config, companies, target, state, metas):
                     stats[k] += v
                 if operation == "reconcile":
                     for row in batch:
-                        rid = state.previous(company, row["xid"])
-                        # Reconciliation without a local checkpoint also checks actual target values.
-                        target_id = (
-                            rid["target_id"]
-                            if rid and rid["target_id"]
-                            else target.ids(company, e["model"], [row["xid"]])[
-                                row["xid"]
-                            ]
-                        )
                         for field, (left, right) in list(sums.items()):
                             source_value = json.loads(row["payload"])[field]
-                            target_value = actual[target_id][field]
+                            target_value = actual[row["xid"]][field]
                             sums[field] = [
                                 left + Decimal(str(source_value or 0)),
                                 right + Decimal(str(target_value or 0)),
@@ -708,6 +699,15 @@ def _run(operation, project, options):
     if operation not in operations:
         raise MigrationError(f"Unknown operation {operation}")
     config = mapping.load_project(project)
+    if (
+        operation == "status"
+        and options.get("brief")
+        and "original_files" in config
+        and not config.get("entities")
+    ):
+        from .original_files import brief_status
+
+        return {"version": 1, "operation": "status", **brief_status(config, project, options.get("company"))}
     mapping.validate(config)
     from . import business
 
@@ -726,6 +726,7 @@ def _run(operation, project, options):
     state = State(
         project.parent / config.get("state_path", ".migration-tools/state.sqlite3"),
         namespace,
+        read_only=operation == "status",
     )
     writer = operation in ("apply", "resume")
     try:
@@ -735,6 +736,19 @@ def _run(operation, project, options):
         for c in companies:
             state.check_binding(c)
         if operation == "status":
+            if options.get("brief"):
+                summary = state.brief(
+                    [c["target"] for c in companies],
+                    mapping.checkpoint_binding(config),
+                    config.get("target", {}).get("database"),
+                )
+                if "original_files" in config:
+                    from .original_files import brief_status
+
+                    summary["original_files"] = brief_status(
+                        config, project, options.get("company")
+                    )
+                return {**response, **summary}
             return {
                 **response,
                 "companies": {
@@ -835,8 +849,22 @@ def _run(operation, project, options):
                         replay("dry-run", config, companies, target, state)
                     if config.get("cutover", {}).get("native_documents"):
                         business.documents("dry-run", config, companies, target, state)
-                    for c in companies:
-                        state.check_binding(c, establish=True)
+                    state.conn.execute("SAVEPOINT run_bindings")
+                    try:
+                        for c in companies:
+                            state.check_binding(c, establish=True)
+                            total = sum(
+                                counts[f"{c['target']}/{alias}"]["selected"]
+                                for alias in order[str(c["target"])]
+                            )
+                            state.begin_run(
+                                c["target"], mapping.checkpoint_binding(config), total
+                            )
+                    except BaseException:
+                        state.conn.execute("ROLLBACK TO run_bindings")
+                        raise
+                    finally:
+                        state.conn.execute("RELEASE run_bindings")
                 results = _execute(operation, config, companies, target, state, meta)
                 directory = hr.process(
                     operation, config, companies, target, state, meta
@@ -867,6 +895,9 @@ def _run(operation, project, options):
                     # A first apply might have bound a company during the remote reads.
                     for c in companies:
                         state.check_binding(c)
+                else:
+                    for c in companies:
+                        state.finish_run(c["target"])
                 return {
                     **response,
                     "acceptance": controls,

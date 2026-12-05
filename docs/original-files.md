@@ -21,3 +21,7 @@ Each JSON line identifies a single frozen original, its issuing company and its 
 The importer checks the local bytes, source identifiers, native receipt, company, size and SHA-256. It uploads nonempty originals as multipart files in an authenticated session. Empty originals use the receipt's zero-byte content operation. It then opens the parent's authenticated download, hashes the stream and checkpoints the permanent attachment ID. The checkpoint contains no session cookie, password or temporary upload ID.
 
 After an interrupted request, repeat the command with the same manifest. The importer re-reads the owner and verifies an existing attachment even if the first acknowledgement was lost. Changed evidence, a replaced attachment or a different download route fails verification. The JSON result counts verified originals, originals already present on the target and total bytes verified.
+
+## Readback after an interruption
+
+Use `erp-migrate -p project.yaml verify-originals` (MCP: `verify_originals`) to read the existing owner, download the bound attachment and compare its size and digest. Missing content fails verification. This command does not stage or bind content, update receipts or create a local state file. `restore-originals` is the separate write operation: it records a pending receipt before the request and rechecks the owner on restart. `status --brief` can inspect those local receipts without signing in.

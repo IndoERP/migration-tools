@@ -13,6 +13,8 @@ These checks used synthetic source data and a real PostgreSQL-backed ERPForAll s
 
 ## Source evidence
 
+The offline checkpoint brief, frozen-scope refusal, original-file verify-only path and recovery after a lost bind response are covered by synthetic CLI/engine and transport tests in `tests/test_engine.py` and `tests/test_original_files.py`. These checks do not certify a new source edition or target release.
+
 - The existing Odoo Rust MCP returned model metadata from an Odoo 16 installation. No customer transaction data was needed. The employee profile's fields were checked against that installation.
 - A synthetic Odoo 20-shaped restored PostgreSQL source, including a contact with an XML ID, completed an ERPForAll round trip. Backup metadata and filestore checks have standalone tests.
 - SAP, Oracle and Dynamics source API adapters have protocol fixture tests. The three synthetic vendor file examples completed dry-run, apply, resume and reconciliation against real ERPForAll. Vendor tenant API verification remains deployment-specific.

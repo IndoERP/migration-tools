@@ -232,6 +232,20 @@ def accepts(row, entity, company):
     return True
 
 
+def checkpoint_binding(config):
+    if "checkpoint" not in config:
+        return None
+    spec = config["checkpoint"]
+    keys = ("source_snapshot", "target_generation")
+    if not isinstance(spec, dict) or not all(
+        isinstance(spec.get(k), str) and 0 < len(spec[k].strip()) <= 128 for k in keys
+    ):
+        raise MigrationError(
+            "checkpoint requires source_snapshot and target_generation labels"
+        )
+    return tuple(spec[k] for k in keys)
+
+
 def validate(config):
     unknown = set(config) - {
         "version",
@@ -254,9 +268,11 @@ def validate(config):
         "employee_directory",
         "payroll16",
         "original_files",
+        "checkpoint",
     }
     if unknown:
         raise MigrationError(f"Unknown project settings: {sorted(unknown)}")
+    checkpoint_binding(config)
     if (
         config.get("version") != 1
         or not isinstance(config.get("source"), dict)

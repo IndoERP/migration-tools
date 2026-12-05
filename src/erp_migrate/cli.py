@@ -7,6 +7,7 @@ from pathlib import Path
 
 OPERATIONS = {
     "restore-originals": "Stream and verify original files on their authorized target records.",
+    "verify-originals": "Check existing original attachments and their downloads without restoring missing content.",
     "adopt-recognition": "Bind issued deferred recognition schedules to their original journals.",
     "audit-analytic": "Compare issued analytic facts with their live posted economic dimensions.",
     "prepare-analytic": "Project company-scoped analytic allocations from frozen records.",
@@ -42,7 +43,9 @@ def parser():
     )
     commands = cli.add_subparsers(dest="operation", required=True)
     for name, description in OPERATIONS.items():
-        commands.add_parser(name, help=description)
+        command = commands.add_parser(name, help=description)
+        if name == "status":
+            command.add_argument("--brief", action="store_true", help="Summarize local receipts without contacting either ERP")
     inspect = commands.add_parser(
         "inspect-source", help="Inspect one source entity before mapping"
     )
@@ -77,11 +80,12 @@ def dispatch(
     field=None,
     output=None,
     entity=None,
+    brief=False,
 ):
-    if operation == "restore-originals":
+    if operation in {"restore-originals", "verify-originals"}:
         from .original_files import restore
 
-        return restore(project, company)
+        return restore(project, company, verify_only=operation == "verify-originals")
     if operation in ("inventory", "inspect-source"):
         from .source_tools import inspect_project
 
@@ -130,7 +134,7 @@ def dispatch(
         }.items()
         if v is not None
     }
-    return run(operation, Path(project), **options)
+    return run(operation, Path(project), brief=brief, **options)
 
 
 def main(argv=None):
@@ -152,6 +156,7 @@ def main(argv=None):
             field=getattr(args, "field", None),
             output=getattr(args, "output", None),
             entity=getattr(args, "entity", None),
+            brief=getattr(args, "brief", False),
         )
     except (OSError, ValueError, RuntimeError) as exc:
         result = {"version": 1, "operation": operation, "ok": False, "error": str(exc)}

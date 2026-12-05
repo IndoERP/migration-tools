@@ -36,6 +36,10 @@ erp-migrate -p migration.yaml reconcile
 
 Use `status` for local checkpoints and `resume` after an interruption. Preserve the project state directory with the frozen source extract. Target divergence and unsupported native workflows require resolution before continuing. CLI output is JSON. Supply `--company TARGET_ID` before the subcommand to scope a run.
 
+**Returning to a project:** start with `erp-migrate -p migration.yaml status --brief` (MCP: `status_brief`). It reads local receipts without credentials or an ERP connection. It returns phase counts, planned rows, time of the last recorded run, blockers and a next check. Use full `status` for per-entity counts. A loaded row or a local timestamp alone does not establish successful reconciliation. Legacy ledgers show unknown scope and time where evidence is missing.
+
+For a new frozen delivery, set `checkpoint: {source_snapshot: freeze-01, target_generation: qa-01}` in the private project. Use a generation label established independently for that target. The writer also fingerprints the projected rows per company (the manifest for original files); changing the declared scope or fingerprint refuses the next write on that ledger. New generations use a separate `state_path` and must recheck the target. Projects without these labels retain their incremental-update behaviour.
+
 | Source | Starter |
 | --- | --- |
 | Odoo | Named instance via odoo-rust-mcp, restored PostgreSQL and filestore, or exports. Use the version-specific catalog, contacts, employee directory, Odoo 16 payroll, trade, inventory, document history and accounting profiles according to installed modules. |

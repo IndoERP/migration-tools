@@ -104,6 +104,8 @@ async def test_mcp_exposes_cli_commands(tmp_path):
     assert {"archive_read", "archive_search", "archive_blob"} <= tools.keys()
     assert tools["apply"].annotations.destructiveHint
     assert tools["reconcile"].annotations.readOnlyHint
+    assert tools["status_brief"].annotations.readOnlyHint
+    assert tools["verify_originals"].annotations.readOnlyHint
 
 
 def test_cli_public_error(tmp_path, capsys):
