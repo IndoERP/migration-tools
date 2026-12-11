@@ -218,6 +218,33 @@ def test_service_receipt_adapter_verifies_native_capability_and_each_received_qu
     with pytest.raises(MigrationError, match="differs"):
         restore_service_order(target, data)
 
+    class Advanced(Target):
+        enabled = True
+        qty = "1"
+
+        def fields(self, company, model):
+            return {**super().fields(company, model), "service_change_ids": {}}
+
+        def records(self, company, model, ids, fields):
+            if model == "trade.service.receipt.change":
+                return {
+                    9: {
+                        "receipt_id": 6,
+                        "line_id": 21,
+                        "previous_quantity": "0.75",
+                        "received_quantity": "1",
+                    }
+                }
+            if fields == ["service_change_ids"]:
+                return {6: {"service_change_ids": [9]}}
+            return super().records(company, model, ids, fields)
+
+    later = Advanced()
+    assert restore_service_order(later, data) == 6
+    later.qty = "0.8"
+    with pytest.raises(MigrationError, match="differs"):
+        restore_service_order(later, data)
+
 
 @pytest.mark.parametrize("keys", [[], ["time-1", "time-2"]])
 def test_historical_time_delivery_compares_immutable_rows_and_receipt(keys):
@@ -259,3 +286,102 @@ def test_historical_time_delivery_compares_immutable_rows_and_receipt(keys):
     api.drift = True
     with pytest.raises(MigrationError, match="receipt differs"):
         restore_timesheet_delivery(api, source, history)
+
+
+def test_source_service_receipt_requires_same_line_and_later_manual_quantity():
+    from erp_migrate.service_history import advance_purchase_service_receipt
+
+    old = {
+        "id": 7,
+        "order_id": [3, "PO"],
+        "product_id": [2, "Service"],
+        "product_uom": 1,
+        "company_id": 1,
+        "product_qty": 1,
+        "display_type": False,
+        "move_ids": [],
+        "qty_received_method": "manual",
+        "qty_received": 0.5,
+        "qty_received_manual": 0.5,
+        "write_date": "2023-02-01 12:00:00",
+    }
+    new = {
+        **old,
+        "qty_received": 1,
+        "qty_received_manual": 1,
+        "write_date": "2023-02-02 12:00:00",
+    }
+    company, order, line, baseline = 11, 12, 13, 14
+    order_ref, line_ref = "__import__.order", "__export__.line"
+
+    class Target:
+        def __init__(self):
+            self.changes = {}
+
+        def ids(self, c, model, aliases):
+            return {aliases[0]: order if model == "purchase.order" else line}
+
+        def fields(self, c, m):
+            return {"service_change_ids": {}}
+
+        def call(self, c, m, method, body, key):
+            assert method == "advance_service_receipt" and c == company
+            e = body["evidence"]
+            self.changes.setdefault(
+                e["source_digest"],
+                {
+                    "name": e["source_digest"],
+                    "line_id": line,
+                    "receipt_id": baseline,
+                    **{
+                        k: e[k]
+                        for k in (
+                            "company_id",
+                            "previous_digest",
+                            "source_updated_at",
+                            "previous_quantity",
+                            "received_quantity",
+                        )
+                    },
+                },
+            )
+            return 15
+
+        def records(self, c, model, ids, fields):
+            if model == "trade.history.receipt":
+                return {
+                    baseline: {
+                        "name": order_ref,
+                        "company_id": company,
+                        "order_model": "purchase.order",
+                        "order_record_id": order,
+                    }
+                }
+            return {15: next(iter(self.changes.values()))}
+
+    t = Target()
+
+    def apply(row):
+        return advance_purchase_service_receipt(
+            t,
+            old,
+            row,
+            product_type="service",
+            company=company,
+            order_ref=order_ref,
+            line_ref=line_ref,
+            receipt_id=baseline,
+            previous_digest="a" * 64,
+        )
+
+    for invalid in (
+        {"move_ids": [9]},
+        {"qty_received_manual": 0.5},
+        {"product_uom": 4},
+        {"write_date": old["write_date"]},
+        {"qty_received": 2, "qty_received_manual": 2},
+    ):
+        with pytest.raises(MigrationError):
+            apply({**new, **invalid})
+    assert not t.changes
+    assert apply(new) == apply(new) == 15 and len(t.changes) == 1

@@ -1,5 +1,6 @@
 """Restore a staged historical service order without generating new business documents."""
 
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
@@ -93,9 +94,8 @@ def restore_service_order(target, evidence):
             "Historical order external ID differs from the staged draft"
         )
     manual = evidence.get("manual_receipts", {})
-    if manual and "manual_received_count" not in target.fields(
-        company, "trade.history.receipt"
-    ):
+    capability = target.fields(company, "trade.history.receipt") if manual else {}
+    if manual and "manual_received_count" not in capability:
         raise MigrationError("This target cannot restore manual service receipts")
     rid = target.call(
         company,
@@ -118,7 +118,30 @@ def restore_service_order(target, evidence):
     }
     if manual:
         fields["manual_received_count"] = len(manual)
-        line_ids = [int(key) for key in manual]
+        expected = {int(key): Decimal(value) for key, value in manual.items()}
+        if "service_change_ids" in capability:
+            changed = target.records(
+                company, "trade.history.receipt", [rid], ["service_change_ids"]
+            )[rid]
+            ids = changed["service_change_ids"]
+            if ids:
+                advances = target.records(
+                    company,
+                    "trade.service.receipt.change",
+                    ids,
+                    ["receipt_id", "line_id", "previous_quantity", "received_quantity"],
+                )
+                for change_id in sorted(ids):
+                    change = advances[change_id]
+                    line_id = change["line_id"]
+                    if change["receipt_id"] != rid or expected.get(
+                        line_id, Decimal(0)
+                    ) != Decimal(str(change["previous_quantity"])):
+                        raise MigrationError(
+                            "Subsequent service receipts disagree with the original quantity"
+                        )
+                    expected[line_id] = Decimal(str(change["received_quantity"]))
+        line_ids = list(expected)
         lines = target.records(
             company,
             "purchase.order.line",
@@ -130,7 +153,7 @@ def restore_service_order(target, evidence):
             if (
                 line["order_id"] != evidence["order_id"]
                 or line["qty_received_method"] != "manual"
-                or Decimal(str(line["qty_received"])) != Decimal(manual[str(line_id)])
+                or Decimal(str(line["qty_received"])) != expected[line_id]
             ):
                 raise MigrationError(
                     "Target service receipt differs from the source quantity"
@@ -174,6 +197,133 @@ def manual_purchase_receipts(lines, target_line_ids):
         seen.add(target)
         result[str(target)] = str(qty)
     return result
+
+
+def advance_purchase_service_receipt(
+    target,
+    previous,
+    current,
+    *,
+    product_type,
+    company,
+    order_ref,
+    line_ref,
+    receipt_id,
+    previous_digest,
+):
+    """Advance an already restored manual service line from two immutable source snapshots."""
+    for key in (
+        "id",
+        "order_id",
+        "product_id",
+        "product_uom",
+        "company_id",
+        "product_qty",
+    ):
+        if key not in previous or key not in current:
+            raise MigrationError(f"Missing source purchase line dimension: {key}")
+        if key in ("order_id", "product_id", "product_uom", "company_id"):
+            left, right = relation_id(previous[key]), relation_id(current[key])
+        else:
+            left, right = previous[key], current[key]
+        if not left or left != right:
+            raise MigrationError(f"Source purchase line dimension changed: {key}")
+    if product_type != "service" or any(
+        row.get("display_type")
+        or row.get("move_ids") != []
+        or row.get("qty_received_method") != "manual"
+        for row in (previous, current)
+    ):
+        raise MigrationError(
+            "Expected a service purchase line with no physical receipt"
+        )
+    try:
+        before, after = (
+            Decimal(str(row["qty_received_manual"])) for row in (previous, current)
+        )
+        ordered = Decimal(str(current["product_qty"]))
+        if (
+            not all(q.is_finite() for q in (before, after, ordered))
+            or not Decimal(0) <= before < after <= ordered
+        ):
+            raise MigrationError(
+                "Expected a received quantity increase within the ordered quantity"
+            )
+        if any(
+            Decimal(str(row["qty_received"])) != qty
+            for row, qty in ((previous, before), (current, after))
+        ):
+            raise MigrationError(
+                "Confirmed source quantity differs from the manual service receipt"
+            )
+        if datetime.fromisoformat(previous["write_date"]) >= datetime.fromisoformat(
+            current["write_date"]
+        ):
+            raise MigrationError("Expected a later source service receipt")
+    except MigrationError:
+        raise
+    except (KeyError, InvalidOperation, TypeError, ValueError) as exc:
+        raise MigrationError("Missing or invalid source quantity or timestamp") from exc
+    prefix = "trade.history.receipt"
+    if "service_change_ids" not in target.fields(company, prefix):
+        raise MigrationError(
+            "Target does not support subsequent manual purchase receipts"
+        )
+    order_id = target.ids(company, "purchase.order", [order_ref]).get(order_ref)
+    line_id = target.ids(company, "purchase.order.line", [line_ref]).get(line_ref)
+    if not order_id or not line_id:
+        raise MigrationError("Original purchase order or line identity is missing")
+    receipt = target.records(
+        company,
+        prefix,
+        [receipt_id],
+        ["name", "order_model", "order_record_id", "company_id"],
+    )[receipt_id]
+    if [
+        receipt[k] for k in ("name", "order_model", "order_record_id", "company_id")
+    ] != [order_ref, "purchase.order", order_id, company]:
+        raise MigrationError(
+            "The source order differs from its original import receipt"
+        )
+    packet = {
+        "company_id": company,
+        "receipt_id": receipt_id,
+        "order_ref": order_ref,
+        "line_ref": line_ref,
+        "previous_digest": previous_digest,
+        "source_digest": digest(["purchase.order.line", previous, current]),
+        "source_updated_at": current["write_date"],
+        "previous_quantity": str(before),
+        "received_quantity": str(after),
+    }
+    rid = target.call(
+        company, prefix, "advance_service_receipt", {"evidence": packet}, str(uuid4())
+    )
+    wanted = {
+        "company_id": company,
+        "receipt_id": receipt_id,
+        "line_id": line_id,
+        "name": packet["source_digest"],
+        "previous_digest": previous_digest,
+        "source_updated_at": current["write_date"],
+    }
+    if type(rid) is not int or rid <= 0:
+        raise MigrationError("Missing immutable service receipt change")
+    record = target.records(
+        company,
+        "trade.service.receipt.change",
+        [rid],
+        [*wanted, "previous_quantity", "received_quantity"],
+    )[rid]
+    if (
+        any(record[k] != v for k, v in wanted.items())
+        or Decimal(str(record["previous_quantity"])) != before
+        or Decimal(str(record["received_quantity"])) != after
+    ):
+        raise MigrationError(
+            "The service receipt change differs from the original evidence"
+        )
+    return rid
 
 
 def restore_timesheet_delivery(target, evidence, history_by_key):
