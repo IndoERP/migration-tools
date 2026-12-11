@@ -349,6 +349,24 @@ def test_preflight_requires_a_live_relation_of_the_right_model(project, operatio
     assert not target.loads
 
 
+@pytest.mark.parametrize("operation", ["dry-run", "apply", "reconcile"])
+def test_two_source_contacts_cannot_claim_one_native_record_across_batches(project, operation):
+    path, cfg, source, target = project
+    cfg["batch_size"] = 1
+    cfg["entities"] = {"contacts": cfg["entities"]["contacts"]}
+    path.write_text(yaml.safe_dump(cfg))
+    source.tables["partner"] = [
+        {"id": n, "company": "B", "title": "Identical name"} for n in (2, 3)
+    ]
+    target.rows["res.partner", 9] = {"id": 9, "name": "Identical name", "company_id": 2}
+    for n in (2, 3):
+        xid = engine.external_id(cfg["source_id"], "B", "contacts", [n])
+        target.external["res.partner", xid] = 9
+    with pytest.raises(MigrationError, match="multiple source keys"):
+        engine.run(operation, path, company=2)
+    assert not target.loads
+
+
 def test_duplicate_and_drifted_schema(project):
     path, _, source, server = project
     source.tables["partner"].append(source.tables["partner"][0])

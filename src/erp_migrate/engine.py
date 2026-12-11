@@ -411,6 +411,7 @@ def _batch(target, state, c, e, meta, batch, operation):
     preview = operation == "dry-run"
     deferred = (lambda model, xid: state.will_load(company, model, xid)) if preview else None
     ids, records, data, refs = _inspect_batch(target, c, e, meta, batch, deferred)
+    state.check_target_ids(company, batch, ids)
     pending = []
     checked = []
     prior_uncertain = set()
@@ -509,6 +510,7 @@ def _batch(target, state, c, e, meta, batch, operation):
         written, readback, data_after, refs_after = _inspect_batch(
             target, c, e, meta, pending
         )
+        state.check_target_ids(company, pending, written)
         loaded = list(zip(pending, target_ids, strict=True))
         for row, rid in loaded:
             xid = row["xid"]

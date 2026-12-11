@@ -67,8 +67,8 @@ class State:
         # The staging table lives only for this invocation. Raw rows are never logged.
         self.conn.execute("""CREATE TEMP TABLE stage (
             company INTEGER, entity TEXT, xid TEXT, source_key TEXT, payload TEXT, checksum TEXT,
-            target_model TEXT,
-            PRIMARY KEY(company, xid))""")
+            target_model TEXT, bound_id INTEGER,
+            PRIMARY KEY(company, xid), UNIQUE(company, entity, bound_id))""")
         self.conn.execute("CREATE INDEX temp.stage_xid ON stage(xid)")
         self.conn.execute(
             "CREATE INDEX temp.stage_entity ON stage(company,entity,source_key)"
@@ -118,7 +118,7 @@ class State:
     def stage(self, company, alias, xid, source_key, values, checksum, *, target_model=None):
         try:
             self.conn.execute(
-                "INSERT INTO stage VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO stage(company,entity,xid,source_key,payload,checksum,target_model) VALUES(?,?,?,?,?,?,?)",
                 (
                     company,
                     alias,
@@ -154,6 +154,19 @@ class State:
             "SELECT 1 FROM stage WHERE company=? AND xid=? AND target_model=?",
             (company, xid, model),
         ).fetchone() is not None
+
+    def check_target_ids(self, company, batch, ids):
+        """Track aliases across batches, including changes between preview and load."""
+        try:
+            cursor = self.conn.executemany(
+                "UPDATE stage SET bound_id=:rid WHERE company=:company AND xid=:xid "
+                "AND (bound_id IS NULL OR bound_id=:rid)",
+                ({"company": company, "xid": row["xid"], "rid": ids.get(row["xid"])} for row in batch),
+            )
+        except sqlite3.IntegrityError:
+            raise MigrationError("One target record resolves to multiple source keys in the same entity") from None
+        if cursor.rowcount != len(batch):
+            raise MigrationError("A previously resolved target identity changed during the run")
 
     def status(self, company):
         args = (self.namespace, company)
