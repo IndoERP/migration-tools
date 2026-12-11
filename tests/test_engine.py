@@ -164,6 +164,41 @@ def project(tmp_path, monkeypatch):
     return path, cfg, source, server
 
 
+def test_odoo_contact_declarations_survive_load_and_replay(project):
+    path, cfg, source, server = project
+    cfg["extends"] = "builtin:odoo-contacts"
+    cfg["entities"] = {}
+    cfg["companies"] = cfg["companies"][:1]
+    path.write_text(yaml.safe_dump(cfg))
+    source.tables["res.partner"] = [
+        {"id": key, "company_id": "A", "name": f"Party {key}", "type": "contact",
+         "ref": "", "email": "", "phone": "", "active": True, "company_type": kind,
+         "parent_id": parent, "vat": tax}
+        for key, kind, parent, tax in (
+            (1, "company", False, False), (2, "company", False, "SYN-2"),
+            (3, "person", False, "SYN-3"), (4, "person", 1, False),
+            (5, "company", 1, False),
+        )
+    ]
+    meta = dict(server.fields_by_model["res.partner"])
+    meta.update({key: {"type": "char"} for key in ("type", "ref", "email", "phone")})
+    meta.update(active={"type": "boolean"}, is_company={"type": "boolean", "readonly": True})
+    server.fields_by_model = {"res.partner": meta}
+    with pytest.raises(MigrationError, match=r"is_company:.*readonly"):
+        engine.run("apply", path)
+    assert not server.loads
+    meta["is_company"]["readonly"] = False
+    engine.run("apply", path)
+    assert {r["name"]: r["is_company"] for r in server.rows.values()} == {
+        "Party 1": "true", "Party 2": "true", "Party 3": "false",
+        "Party 4": "false", "Party 5": "true",
+    }
+    calls = len(server.loads)
+    engine.run("resume", path)
+    engine.run("reconcile", path)
+    assert len(server.loads) == calls
+
+
 def test_two_companies_restart_actual_target_and_archive(project, tmp_path):
     path, _, _source, server = project
     assert engine.run("dry-run", path)["entities"]["2/invoices"]["to_load"] == 1

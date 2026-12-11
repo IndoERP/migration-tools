@@ -1,4 +1,4 @@
-id,company_id,name,ref,email,phone,active,x_studio_segment,type
-1,NORTH,Synthetic North Client,SYN-N,north@example.invalid,,true,zone-a,contact
-2,SOUTH,Synthetic South Client,SYN-S,south@example.invalid,,true,zone-b,invoice
-3,,Synthetic Shared Carrier,SYN-SHARED,carrier@example.invalid,,true,shared,delivery
+id,company_id,name,ref,email,phone,active,x_studio_segment,type,company_type
+1,NORTH,Synthetic North Client,SYN-N,north@example.invalid,,true,zone-a,contact,company
+2,SOUTH,Synthetic South Client,SYN-S,south@example.invalid,,true,zone-b,invoice,person
+3,,Synthetic Shared Carrier,SYN-SHARED,carrier@example.invalid,,true,shared,delivery,company

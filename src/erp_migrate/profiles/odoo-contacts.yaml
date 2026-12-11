@@ -8,6 +8,9 @@ entities:
     key: id
     fields:
       name: name
+      is_company:
+        source: company_type
+        map: {company: true, person: false}
       type:
         source: type
         map: {contact: contact, invoice: invoice, delivery: delivery, other: other, false: "", "": "", null: ""}
