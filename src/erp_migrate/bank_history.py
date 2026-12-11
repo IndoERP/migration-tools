@@ -93,22 +93,8 @@ def adopt_issued_bank_items(target, company, originals):
         raise MigrationError(
             "Staged bank transaction differs from the original party, currency, date or amount"
         )
-    target.call(
-        company,
-        model,
-        "action_adopt_issued_bank_items",
-        {
-            "ids": ids,
-            "line_refs": [r.line_ref for r in batch],
-            "move_refs": [r.move_ref for r in batch],
-            "liquidity_refs": [r.liquidity_ref for r in batch],
-            "suspense_refs": [r.suspense_ref for r in batch],
-        },
-        str(uuid4()),
-    )
-    result = target.records(company, model, ids, fields)
-    for r in batch:
-        record = result[r.line_id]
+
+    def check_adoption(r, record):
         receipt = record.get("history_adoption") or {}
         expected = {
             "line_ref": r.line_ref,
@@ -133,4 +119,27 @@ def adopt_issued_bank_items(target, company, originals):
             raise MigrationError(
                 "The issued bank ownership, original suspense, or reconciliation status differs"
             )
+
+    # Native replay accepts an originally open suspense item that was later cleared.
+    # Check the requested state now, before the same call adopts other bank lines.
+    for r in batch:
+        if prior[r.line_id].get("history_adoption"):
+            check_adoption(r, prior[r.line_id])
+
+    target.call(
+        company,
+        model,
+        "action_adopt_issued_bank_items",
+        {
+            "ids": ids,
+            "line_refs": [r.line_ref for r in batch],
+            "move_refs": [r.move_ref for r in batch],
+            "liquidity_refs": [r.liquidity_ref for r in batch],
+            "suspense_refs": [r.suspense_ref for r in batch],
+        },
+        str(uuid4()),
+    )
+    result = target.records(company, model, ids, fields)
+    for r in batch:
+        check_adoption(r, result[r.line_id])
     return result

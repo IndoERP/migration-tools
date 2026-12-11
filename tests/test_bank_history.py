@@ -101,3 +101,36 @@ def test_receipt_must_preserve_open_suspense():
     t.wrong_status = True
     with pytest.raises(MigrationError):
         adopt_issued_bank_items(t, 1, [ORIGINAL])
+
+
+def test_changed_status_rejects_mixed_batch_before_adopting_another_line():
+    t = Target()
+    adopt_issued_bank_items(t, 1, [ORIGINAL])
+    t.row["is_reconciled"] = True
+    pending = replace(
+        ORIGINAL,
+        line_ref="s.next",
+        line_id=12,
+        move_ref="s.next_move",
+        move_id=13,
+        liquidity_ref="s.next_cash",
+        liquidity_id=14,
+        suspense_ref="s.next_suspense",
+        suspense_id=16,
+    )
+    t.aliases.update(
+        {"s.next": 12, "s.next_move": 13, "s.next_cash": 14, "s.next_suspense": 16}
+    )
+    t.records = lambda *args: {
+        2: deepcopy(t.row),
+        12: {
+            **t.row,
+            "id": 12,
+            "move_id": False,
+            "is_reconciled": False,
+            "history_adoption": None,
+        },
+    }
+    with pytest.raises(MigrationError, match="reconciliation status differs"):
+        adopt_issued_bank_items(t, 1, [pending, ORIGINAL])
+    assert len(t.keys) == 1
