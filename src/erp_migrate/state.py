@@ -67,6 +67,7 @@ class State:
         # The staging table lives only for this invocation. Raw rows are never logged.
         self.conn.execute("""CREATE TEMP TABLE stage (
             company INTEGER, entity TEXT, xid TEXT, source_key TEXT, payload TEXT, checksum TEXT,
+            target_model TEXT,
             PRIMARY KEY(company, xid))""")
         self.conn.execute("CREATE INDEX temp.stage_xid ON stage(xid)")
         self.conn.execute(
@@ -114,10 +115,10 @@ class State:
         if establish and not found:
             self.conn.execute("INSERT INTO bindings VALUES(?,?,?)", (*args, policy))
 
-    def stage(self, company, alias, xid, source_key, values, checksum):
+    def stage(self, company, alias, xid, source_key, values, checksum, *, target_model=None):
         try:
             self.conn.execute(
-                "INSERT INTO stage VALUES(?,?,?,?,?,?)",
+                "INSERT INTO stage VALUES(?,?,?,?,?,?,?)",
                 (
                     company,
                     alias,
@@ -125,6 +126,7 @@ class State:
                     canonical(source_key),
                     canonical(values),
                     checksum,
+                    target_model,
                 ),
             )
         except sqlite3.IntegrityError:
@@ -146,6 +148,12 @@ class State:
                 "SELECT 1 FROM stage WHERE company=? AND xid=?", (company, xid)
             ).fetchone()
         )
+
+    def will_load(self, company, model, xid):
+        return self.conn.execute(
+            "SELECT 1 FROM stage WHERE company=? AND xid=? AND target_model=?",
+            (company, xid, model),
+        ).fetchone() is not None
 
     def status(self, company):
         args = (self.namespace, company)

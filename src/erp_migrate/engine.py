@@ -344,7 +344,10 @@ def _stage(config, companies, sources, schemas, metas, state):
                     raise MigrationError(
                         f"{alias}: shared record has divergent company values"
                     )
-                state.stage(company, alias, xid, keys, values, checksum)
+                state.stage(
+                    company, alias, xid, keys, values, checksum,
+                    target_model=None if archive else e["model"],
+                )
                 if config.get("employee_directory"):
                     hr.remember(state, config, company, alias, xid, row, shared)
                 accepted += 1
@@ -378,13 +381,15 @@ def _references(target, company, meta, rows, deferred=None):
         missing = [
             name
             for name in wanted
-            if name not in ids and not (deferred and deferred(name))
+            if name not in ids and not (deferred and deferred(model, name))
         ]
         if missing:
             raise MigrationError(
                 f"{model}: missing {len(missing)} referenced external IDs"
             )
         found.update(ids)
+        if ids:
+            dbids.setdefault(model, set()).update(ids.values())
     for model, wanted in dbids.items():
         target.records(company, model, list(wanted), [])
     return found
@@ -404,7 +409,7 @@ def _batch(target, state, c, e, meta, batch, operation):
     company, model = c["target"], e["model"]
     verifying = operation == "reconcile"
     preview = operation == "dry-run"
-    deferred = (lambda xid: state.contains(company, xid)) if preview else None
+    deferred = (lambda model, xid: state.will_load(company, model, xid)) if preview else None
     ids, records, data, refs = _inspect_batch(target, c, e, meta, batch, deferred)
     pending = []
     checked = []

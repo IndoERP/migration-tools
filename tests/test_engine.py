@@ -320,6 +320,35 @@ def test_invalid_reference_fails_before_first_write(project):
     assert not server.loads
 
 
+@pytest.mark.parametrize("operation", ["dry-run", "apply"])
+@pytest.mark.parametrize("case", ["archived", "wrong_model", "dangling"])
+def test_preflight_requires_a_live_relation_of_the_right_model(project, operation, case):
+    path, cfg, _, target = project
+    if case == "archived":
+        cfg["entities"]["contacts"]["disposition"] = "archive"
+    elif case == "wrong_model":
+        cfg["entities"]["contacts"]["model"] = "test.contact"
+        target.fields_by_model = {
+            **target.fields_by_model,
+            "test.contact": target.fields_by_model["res.partner"],
+        }
+    else:
+        cfg["entities"]["invoices"]["fields"]["partner_id/id"] = {"const": "example.old_contact"}
+        target.external["res.partner", "example.old_contact"] = 99
+        read = target.records
+
+        def records(company, model, ids, fields):
+            if model == "res.partner" and 99 in ids:
+                raise MigrationError("Missing or inaccessible target record on res.partner")
+            return read(company, model, ids, fields)
+
+        target.records = records
+    path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(MigrationError, match="referenced external IDs|inaccessible target record"):
+        engine.run(operation, path)
+    assert not target.loads
+
+
 def test_duplicate_and_drifted_schema(project):
     path, _, source, server = project
     source.tables["partner"].append(source.tables["partner"][0])
