@@ -76,3 +76,5 @@ On ERPForAll Accounting 1.38 and later, an Accounting Manager can register a com
 ### Historical invoice counterparty
 
 Accounting 1.41 can post a staged issued invoice whose financial items identify a different ledger counterparty from the billing contact. Supply an `IssuedLedgerParty` to `post_issued_installments` with both qualified partner references, the original financial item identities, and a SHA-256 digest of the original evidence. The adapter verifies each identity, the receiving bank and the native receipt on posting and replay. Synthetic contract tests exercise the adapter and reject substituted evidence.
+
+Base 1.33 supports distinct, anonymised counterparties for historical postings. Keep the source-to-random-token crosswalk in a restricted archive. With a designated custodian in the issuing company, call `erp_migrate.private_counterparties.restore_private_counterparty` on that token. It verifies the native archived type, company, inactive status and empty contact fields before returning the ID for ordinary journal and bank partner relations. Replay reads the same external ID; a conflicting record stops the import.
