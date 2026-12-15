@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "North contacts",
+  "nodes": [
+    {"id": 1, "kind": "csv", "x": 0, "y": 0, "key": "contacts.csv", "value": ""},
+    {"id": 2, "kind": "filter", "x": 214, "y": 0, "key": "company", "value": "NORTH"},
+    {
+      "id": 3, "kind": "module", "x": 428, "y": 0, "key": "res.partner", "value": "",
+      "mapping": {
+        "module": "base",
+        "fields": [
+          {"source": "id", "target": "external_id", "transform": "trim", "required": true},
+          {"source": "name", "target": "name", "transform": "trim", "required": true},
+          {"source": "email", "target": "email", "transform": "trim"},
+          {"source": "active", "target": "active", "transform": "boolean"},
+          {"source": "company", "target": "company", "transform": "trim", "required": true}
+        ]
+      }
+    },
+    {"id": 4, "kind": "output", "x": 642, "y": 0, "key": "contacts-ready.csv", "value": ""}
+  ],
+  "links": [{"from": 1, "to": 2}, {"from": 2, "to": 3}, {"from": 3, "to": 4}]
+}

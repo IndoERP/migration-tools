@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "Custom site register",
+  "nodes": [
+    {"id": 1, "kind": "csv", "x": 0, "y": 0, "key": "custom.csv", "value": ""},
+    {
+      "id": 2, "kind": "module", "x": 214, "y": 0, "key": "x_example.site", "value": "",
+      "mapping": {
+        "module": "x_example",
+        "fields": [
+          {"source": "site_key", "target": "external_id", "transform": "trim", "required": true},
+          {"source": "site_label", "target": "name", "transform": "trim", "required": true},
+          {"source": "region", "target": "region_code", "transform": "upper", "fallback": "unknown"},
+          {"source": "capacity", "target": "capacity", "transform": "decimal"},
+          {"source": "opened", "target": "opening_date", "transform": "date"},
+          {"source": "company", "target": "company", "transform": "trim", "required": true}
+        ]
+      }
+    },
+    {"id": 3, "kind": "output", "x": 428, "y": 0, "key": "custom-ready.csv", "value": ""}
+  ],
+  "links": [{"from": 1, "to": 2}, {"from": 2, "to": 3}]
+}

@@ -1,0 +1,18 @@
+[package]
+name = "erp-migration-studio"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+erp-flow-core = { path = "../flow-core" }
+rfd = "0.16"
+serde_json = "1"
+
+[profile.dev]
+debug = 0
+
+[dependencies.tempfile]
+version = "3"

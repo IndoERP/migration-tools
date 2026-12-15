@@ -1,0 +1,4 @@
+id,name,email,active,company
+P01,"  Contoh North  ",north@erpforall.example.id,yes,NORTH
+P02,Contoh South,south@erpforall.example.id,yes,SOUTH
+P03,Contoh Retail,retail@erpforall.example.id,no,NORTH
