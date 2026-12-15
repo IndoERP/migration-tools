@@ -14,3 +14,7 @@ dist/
 .migration-tools/
 work/
 private/
+/flow-core/target/
+/studio/target/
+/native/target/
+/live/target/

@@ -28,13 +28,16 @@ Repository = "https://github.com/IndoERP/migration-tools"
 
 [project.scripts]
 erp-migrate = "erp_migrate.cli:main"
+erp-migrate-discover = "erp_migrate.discovery:main"
+erp-migrate-live = "erp_migrate.live:main"
+erp-migrate-ui = "erp_migrate.dashboard:main"
 erp-migrate-mcp = "erp_migrate.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-erp_migrate = ["profiles/*.yaml"]
+erp_migrate = ["profiles/*.yaml", "ui/*.html", "ui/*.css", "ui/*.js"]
 
 [tool.setuptools.data-files]
 "share/migration-tools/skills/erpforall-migrate" = ["skills/erpforall-migrate/SKILL.md"]

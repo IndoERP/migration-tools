@@ -1,6 +1,29 @@
 # ERPForAll migration tools
 
-A Python CLI and local MCP server for agents moving data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. Each project defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
+A Rust desktop studio and streaming CSV runner work alongside the Python CLI and local MCP server to move data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. Each project defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
+
+## Design a migration
+
+Open [Migration Studio](docs/studio.md) to build a CSV job visually. Start with one of 16 standard models or a custom module. [Discover source metadata](docs/studio.md#discover-a-source) from PostgreSQL, Odoo JSON-RPC or a local backup and review field suggestions. Map the source columns, set field requirements and defaults, and validate all rows before publishing a new file. The [examples](examples/studio) include a contact directory and a custom model.
+
+```sh
+cargo install --locked --path studio
+erp-migration-studio
+```
+
+The desktop app and headless runner execute locally in Rust. The Python project bridge and shared engine handle source adapters, company scope, checkpointing and reviewed ERP writes. Validate relationships, access and workflows against the target before applying a project.
+
+## Watch a run
+
+After installing the Python package, build the two local helpers for a synthetic demo.
+
+```sh
+cargo install --locked --path live
+cargo install --locked --path native
+erp-migrate-live --demo --rows 100000 --open
+```
+
+The Rust viewer listens on loopback and streams aggregate progress from the running job. The demo uses a temporary archive, verifies it with the native audit helper and cleans up. Keep the browser on a trusted machine. Other local processes may see the counters. The viewer has no write controls. For a private project, run `erp-migrate-live -p project.yaml --operation dry-run --open`. An explicit apply or resume uses the normal migration engine and can write to the target.
 
 ## Try a cutover locally
 
@@ -37,6 +60,29 @@ erp-migrate -p migration.yaml reconcile
 Use `status` for local checkpoints and `resume` after an interruption. Preserve the project state directory with the frozen source extract. Target divergence and unsupported native workflows require resolution before continuing. CLI output is JSON. Supply `--company TARGET_ID` before the subcommand to scope a run.
 
 **Returning to a project:** start with `erp-migrate -p migration.yaml status --brief` (MCP: `status_brief`). It reads local receipts without credentials or an ERP connection. It returns phase counts, planned rows, time of the last recorded run, blockers and a next check. Use full `status` for per-entity counts. A loaded row or a local timestamp alone does not establish successful reconciliation. Legacy ledgers show unknown scope and time where evidence is missing.
+
+### Inspect a migration offline
+
+Generate a private snapshot from the local checkpoint ledger. Open it in a browser to filter by company, review pending receipts, inspect entity counts and export a filtered CSV.
+
+```sh
+erp-migrate-ui -p migration.yaml -o review.html
+erp-migrate-ui -p migration.yaml --company 2 -o company-review.html
+```
+
+The canvas groups receipts by module and draws their paths to each outcome. Drag nodes to rearrange the local diagram. Select a module to inspect its entities, or an outcome to narrow the table. Use the zoom controls or the keyboard (+, −, arrow keys, 0 to fit). Choose **Summary** to see the compact view. Moving nodes never changes project mappings.
+
+Each command creates a new file. The dashboard works offline and cannot apply or retry a migration. It uses ordinal company labels and groups custom entity names under `other`. Keep both the page and its CSV private. Generate a fresh file after the next run. The page timestamp shows when the snapshot was created.
+
+A recorded receipt can be loaded without being verified. Archived rows represent retained history. The plan is shown only when the ledger proves the selected scope. Check `status --brief` and reconcile the target before resuming a run.
+
+### Measure archive throughput
+
+Run `PYTHONPATH=src python benchmarks/archive.py --rows 100000 --batch-size 100` on Linux or macOS. This synthetic workload reports staging, dry run, archive writes, replay, reconciliation and peak process memory separately. It checks counts and attachment deduplication before cleaning the temporary directory. Check free disk space before increasing the row count. The benchmark excludes source network latency and ERP writes.
+
+The engine streams input through bounded transactions. SQLite holds temporary indexes on disk. An initial writable run on an existing ledger builds status indexes and needs additional free space. Opening the dashboard does not upgrade an older ledger.
+
+### Bind the checkpoint
 
 For a new frozen delivery, set `checkpoint: {source_snapshot: freeze-01, target_generation: qa-01}` in the private project. Use a generation label established independently for that target. The writer also fingerprints the projected rows per company (the manifest for original files); changing the declared scope or fingerprint refuses the next write on that ledger. New generations use a separate `state_path` and must recheck the target. Projects without these labels retain their incremental-update behaviour.
 

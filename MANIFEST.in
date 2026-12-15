@@ -3,3 +3,14 @@ include docs/*.md
 include scripts/verify_*.py
 include examples/*/*.csv examples/*/*.yaml
 include examples/enterprise/*/*.csv examples/enterprise/*/*.yaml
+include benchmarks/archive.py
+include examples/studio/*.json
+include flow-core/Cargo.toml flow-core/Cargo.lock flow-core/tests/*.rs
+include studio/Cargo.toml studio/Cargo.lock
+include native/Cargo.toml native/Cargo.lock
+include live/Cargo.toml live/Cargo.lock
+recursive-include studio/src *.rs
+recursive-include native/src *.rs
+recursive-include live/src *.rs
+recursive-include flow-core/src *.rs
+include examples/studio/registry.sql
