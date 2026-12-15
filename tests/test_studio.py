@@ -81,11 +81,16 @@ def test_export_and_dry_run(
     tmp_path, monkeypatch, model, key, company, scope, selected
 ):
     """The driver performs stage, ID checks and company filtering without a real ERP."""
+    job = _job(model, key, company)
+    job["nodes"][2]["mapping"]["fields"][-1]["source"] = company
+    (tmp_path / "input.csv").write_text(
+        f"source_{key},source_name,{company}\nA,First,NORTH\nB,Second,SOUTH\nC,Third,\n"
+    )
     (tmp_path / "ready.csv").write_text(
         f"{key},name,{company}\nA,First,NORTH\nB,Second,SOUTH\nC,Third,\n"
     )
     monkeypatch.setenv("ERP_TOKEN", "test-only-value")
-    project = _export(tmp_path, _job(model, key, company), "--scope", scope)
+    project = _export(tmp_path, job, "--scope", scope)
     config = mapping.load_project(project)
     mapping.validate(config)
     assert "test-only-value" not in project.read_text()
@@ -139,6 +144,7 @@ def test_export_and_dry_run(
 def test_project_respects_delimiter_and_alias_without_company_column(tmp_path):
     job = _job(company=None)
     job["nodes"][0]["value"] = r"\t"
+    (tmp_path / "input.csv").write_text("source_external_id,source_name\n101,First\n")
     (tmp_path / "ready.csv").write_text("external_id\tname\n101\tFirst\n")
     path = _export(tmp_path, job, "--alias", "partner")
     cfg = mapping.load_project(path)
@@ -150,9 +156,70 @@ def test_project_respects_delimiter_and_alias_without_company_column(tmp_path):
     assert path.read_bytes() == raw
 
 
+def _before_mapping(job, kind, key, value=""):
+    node_id = len(job["nodes"]) + 1
+    job["nodes"].append(
+        {"id": node_id, "kind": kind, "key": key, "value": value, "x": 100, "y": 0}
+    )
+    previous = next(link for link in job["links"] if link["to"] == 2)
+    previous["to"] = node_id
+    job["links"].append({"from": node_id, "to": 2})
+
+
+@pytest.mark.parametrize("column", ["company", "company_id"])
+@pytest.mark.parametrize(
+    "case", ["omit", "rename", "select", "replace", "filter", "transform"]
+)
+def test_company_column_cannot_be_lost_or_substituted(tmp_path, column, case):
+    job = _job(company=None)
+    fields = job["nodes"][2]["mapping"]["fields"]
+    (tmp_path / "input.csv").write_text(
+        f"source_external_id,source_name,{column},other\nA,First,NORTH,SOUTH\nB,Second,SOUTH,NORTH\n"
+    )
+    if case == "rename":
+        _before_mapping(job, "rename", column, "origin")
+        fields.append({"target": "other", "source": "origin"})
+    elif case == "select":
+        _before_mapping(job, "select", "source_external_id,source_name,other")
+        _before_mapping(job, "rename", "other", column)
+        fields.append({"target": "company", "source": column})
+    elif case == "replace":
+        fields.append({"target": "company_id", "source": "other"})
+    elif case == "filter":
+        _before_mapping(job, "filter", column, "NORTH")
+    elif case == "transform":
+        fields.append({"target": "company", "source": column, "transform": "lower"})
+    (tmp_path / "ready.csv").write_text(",".join(f["target"] for f in fields) + "\n")
+    with pytest.raises(SystemExit) as error:
+        _export(tmp_path, job)
+    assert error.value.code == 2
+    assert not (tmp_path / "migration.yaml").exists()
+
+
+def test_company_scope_survives_renames_selection_and_filter(tmp_path):
+    job = _job(company="company")
+    job["nodes"][1]["value"] = r"\t"
+    (tmp_path / "input.csv").write_text(
+        "source_external_id\tsource_name\tcompany_id\tcompany\n"
+        "A\tFirst\tNORTH\tFirst division\nB\tSecond\tSOUTH\tSecond division\n"
+    )
+    _before_mapping(job, "rename", "company_id", "source_company")
+    _before_mapping(job, "select", "source_name, source_company, source_external_id")
+    _before_mapping(job, "filter", "source_company", "NORTH")
+    (tmp_path / "ready.csv").write_text("external_id,name,company\nA,First,NORTH\n")
+    cfg = mapping.load_project(_export(tmp_path, job))
+    entity = cfg["entities"]["res.partner"]
+    assert entity["company_field"] == "company"
+    assert entity["fields"] == {"name": "name"}
+
+
 @pytest.mark.parametrize(
     "invalid",
     [
+        "missing_input",
+        "symlink_input",
+        "wrong_input_delimiter",
+        "ambiguous_company",
         "absolute",
         "parent",
         "symlink",
@@ -176,7 +243,20 @@ def test_invalid_export_never_publishes(tmp_path, invalid):
     output, source, module = job["nodes"]
     fields = module["mapping"]["fields"]
     csv = tmp_path / "ready.csv"
-    if invalid == "absolute":
+    if invalid != "missing_input":
+        (tmp_path / "input.csv").write_text(
+            "source_external_id,source_name,source_company_id\nA,First,NORTH\n"
+        )
+    if invalid == "symlink_input":
+        source["key"] = "alias.csv"
+        (tmp_path / "alias.csv").symlink_to(tmp_path / "input.csv")
+    elif invalid == "wrong_input_delimiter":
+        source["value"] = ";"
+    elif invalid == "ambiguous_company":
+        (tmp_path / "input.csv").write_text(
+            "source_external_id,source_name,source_company_id,company_id,Company_ID\n"
+        )
+    elif invalid == "absolute":
         output["key"] = str(csv)
     elif invalid == "parent":
         output["key"] = f"../{tmp_path.name}/ready.csv"

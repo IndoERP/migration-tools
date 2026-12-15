@@ -87,7 +87,9 @@ python -m erp_migrate.studio custom.json --project custom.yaml \
   --source-id example-site --company NORTH --target-company 1 --cutoff 2026-06-30
 ```
 
-Keep the source ID, entity alias and company identifiers stable across reruns. The engine derives migration identities from them and the source key. Map `company` or `company_id` from a source column without a fallback for company filtering. Never copy source database IDs into target relations.
+Keep the source ID, entity alias and company identifiers stable across reruns. The engine derives migration identities from them and the source key. Never copy source database IDs into target relations.
+
+Keep the original input CSV available when exporting a project. The bridge reads its header and follows the company column through renames and field selections. If the input contains `company_id` or `company`, map it to `company_id` or `company` using `copy` or `trim` without a fallback. When both columns exist, use `company_id`. Add this mapping manually if the suggested draft skipped company scope. Keep the column even after filtering so the migration engine can verify each prepared row. The engine uses the source value for filtering and binds the target company separately.
 
 | Scope | Rows selected by the engine |
 | --- | --- |

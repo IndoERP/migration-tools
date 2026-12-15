@@ -91,7 +91,7 @@ def _pipeline(job):
         raise MigrationError("Connect one module mapping immediately before CSV output")
     if ordered[0]["key"] == ordered[-1]["key"]:
         raise MigrationError("Use distinct input and output files")
-    return ordered[-2], ordered[-1]
+    return ordered
 
 
 def _entity(node, scope):
@@ -155,25 +155,27 @@ def _entity(node, scope):
     return entity, list(fields)
 
 
-def _prepared_file(output, base):
-    filename = output["key"]
+def _csv_file(node, base):
+    filename = node["key"]
     path = Path(filename)
     if (
         path.is_absolute()
         or filename.endswith("/")
         or ".." in path.parts
-        or path.suffix.lower() != ".csv"
+        or (node["kind"] == "output" and path.suffix.lower() != ".csv")
         or any(c in filename for c in ("\\", ":", "\0"))
     ):
-        raise MigrationError("Expected a CSV output inside the job folder")
+        raise MigrationError("Expected a CSV file inside the job folder")
     current = base
     for part in path.parts:
         current = current / part
         if current.is_symlink():
             raise MigrationError("CSV paths cannot contain symbolic links")
     if not current.is_file():
+        if node["kind"] == "csv":
+            raise MigrationError("Keep the input CSV available to verify company scope")
         raise MigrationError("Run the Studio job first to create its CSV output")
-    sep = output["value"] if output["value"] != "" else ","
+    sep = node["value"] or ","
     if sep == r"\t":
         sep = "\t"
     if sep != "\t" and (len(sep) != 1 or not "!" <= sep <= "~" or sep == '"'):
@@ -181,13 +183,64 @@ def _prepared_file(output, base):
     return {"path": filename, "delimiter": sep}
 
 
+def _check_company(steps, base, entity):
+    """Trace the original company column through the job without reading data rows."""
+    source = _csv_file(steps[0], base)
+    with (base / source["path"]).open(encoding="utf-8-sig", newline="") as stream:
+        headers = next(
+            csv.reader(stream, delimiter=source["delimiter"], strict=True), []
+        )
+    if (
+        not headers
+        or any(not h.strip() for h in headers)
+        or len(set(headers)) != len(headers)
+    ):
+        raise MigrationError("Expected distinct, nonempty input CSV headers")
+    columns = {name: name for name in headers}
+    for step in steps[1:-2]:
+        key = step["key"]
+        if step["kind"] == "select":
+            columns = {name: columns[name] for name in map(str.strip, key.split(","))}
+        elif step["kind"] == "rename":
+            source_name = columns.pop(key)
+            if step["value"] in columns:
+                raise MigrationError("Duplicate column after rename")
+            columns[step["value"]] = source_name
+    fields = steps[-2]["mapping"]["fields"]
+    if any(f.get("source") and f["source"] not in columns for f in fields):
+        raise MigrationError("Input CSV headers differ from the saved job")
+    # An isolated extract may have no company column. Prefer the technical ID
+    # when the extract also contains a company display name.
+    for label in ("company_id", "company"):
+        matches = [h for h in headers if h.strip().casefold() == label]
+        if len(matches) > 1:
+            raise MigrationError("Ambiguous company columns in the input CSV")
+        if matches:
+            break
+    else:
+        return
+    # A filter in the job does not prove that an earlier CSV was exported
+    # with that filter. The migration engine must be able to check each row.
+    for field in fields:
+        if (
+            field["target"] == entity.get("company_field")
+            and columns[field["source"]] == matches[0]
+            and field.get("transform", "copy") in {"copy", "trim"}
+        ):
+            return
+    raise MigrationError(
+        "Map the source company column to company or company_id using copy or trim"
+    )
+
+
 def _project(args, base):
     with args.job.open("rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise MigrationError("Job exceeds the Studio size limit")
-    node, output = _pipeline(json.loads(raw, object_pairs_hook=_unique))
-    entity, expected = _entity(node, args.scope)
+    steps = _pipeline(json.loads(raw, object_pairs_hook=_unique))
+    entity, expected = _entity(steps[-2], args.scope)
+    _check_company(steps, base, entity)
     model = entity["model"]
     alias = model if args.alias is None else args.alias
     if not all(NAME.fullmatch(part) for part in alias.split(".")):
@@ -199,7 +252,7 @@ def _project(args, base):
         raise MigrationError("Use stable source and company identifiers")
     if date.fromisoformat(args.cutoff).isoformat() != args.cutoff:
         raise MigrationError("Use YYYY-MM-DD for the cutoff")
-    entry = _prepared_file(output, base)
+    entry = _csv_file(steps[-1], base)
     config = {
         "version": 1,
         "source_id": args.source_id,
