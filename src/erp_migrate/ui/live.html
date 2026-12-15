@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Live migration · ERPForAll</title>
+<style>
+:root{color-scheme:dark;--night:#0a1325;--panel:#111f36;--card:#172942;--line:#2c405c;--ink:#f1f6ff;--muted:#a8bdda;--mint:#69ead0;--violet:#bca8ff;--blue:#85c3ff;--amber:#ffd18c;--red:#ff9fae}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--night);font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,p,dl,dd,figure{margin:0}
+h1{font-weight:620;font-size:clamp(24px,3vw,31px);letter-spacing:-.04em}
+h2{font-size:16px;font-weight:610;letter-spacing:-.02em}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
+:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+[hidden]{display:none!important}
+svg{display:block;flex:none}
+.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7}
+.shell{max-width:1456px;margin:auto;padding-inline:clamp(14px,4vw,56px)}
+.row,.edge,.brand{display:flex;align-items:center;gap:10px}
+.edge{justify-content:space-between}
+header{background:#101d33;border-bottom:1px solid var(--line)}
+header .shell{min-height:66px}
+.brand{font-size:20px;font-weight:730;letter-spacing:-.05em;gap:6px}
+.brand em{font-style:normal;color:var(--mint)}
+.crumb{border-left:1px solid #425777;padding-left:21px;margin-left:11px}
+.small,.crumb,dt,footer{color:var(--muted);font-size:13px}
+.small .icon{width:15px;height:15px}
+.heading{padding-block:24px;flex-wrap:wrap}
+.heading .row{flex-wrap:wrap;gap:13px}
+#status{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;font-size:12px;font-weight:600;border-radius:18px;color:var(--tone,var(--muted));background:color-mix(in srgb,currentColor 10%,transparent)}
+#status:before,.state:before{content:"";border-radius:50%;background:currentColor;width:7px;height:7px;flex:none}
+#note{margin-top:4px;line-height:1.5;color:var(--muted);max-width:70ch}
+.clock{text-align:right}
+.clock b{font-size:22px;letter-spacing:.015em;font-weight:560}
+.clock span{display:block}
+.panel{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:15px;overflow:hidden}
+.panel-title{padding:15px 21px;border-bottom:1px solid var(--line)}
+.panel-title .icon{color:var(--blue)}
+#flow{position:relative;isolation:isolate;background:radial-gradient(ellipse at 24% 40%,#16487b55,transparent 49%),radial-gradient(ellipse at 76% 65%,#493e913d,transparent 49%),#0c172c}
+#flow:before{content:"";position:absolute;inset:0;background-image:radial-gradient(#a9d3ff29 1px,transparent 1px);background-size:18px 18px;z-index:-1}
+#wires{position:absolute;inset:0;width:100%;height:100%;z-index:-1;stroke:#536b92;stroke-width:2;fill:none;stroke-linecap:round}
+#wires .trace{stroke:var(--mint);stroke-width:3;stroke-dasharray:12 88;animation:travel .7s linear infinite}
+@keyframes travel{to{stroke-dashoffset:-100}}
+#nodes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;column-gap:6%;row-gap:15px;padding:26px 4%}
+.node{--accent:var(--blue);min-width:0;position:relative;display:grid;grid-template-columns:36px 1fr;align-items:center;column-gap:12px;row-gap:3px;text-align:left;padding:13px 16px;border-radius:13px;background:linear-gradient(115deg,color-mix(in srgb,var(--accent) 7%,#122039),#142039);border:1px solid color-mix(in srgb,var(--accent) 36%,#263452);box-shadow:0 5px 14px #02081450,inset 0 1px #ffffff08}
+.node:before,.node:after{content:"";position:absolute;top:calc(50% - 5px);width:7px;height:7px;border-radius:50%;background:var(--accent);border:2px solid #152642}
+.node:before{left:-6px}.node:after{right:-6px}
+.node:first-child:before,.node:nth-child(n+6):after{display:none}
+.node:hover,.node[aria-pressed=true]{border-color:var(--accent);background-color:#203855}
+.node.current{--accent:var(--mint)!important;border-color:var(--mint);box-shadow:0 0 0 3px #69ead017,0 5px 24px #062d3d}
+.tile{grid-row:1/3;border-radius:10px;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);display:grid;place-items:center;width:36px;height:36px}
+.tile .icon{width:21px;height:21px}
+.name{color:#e5efff;font-weight:560;line-height:1.3}
+.number{display:block;font-size:22px;line-height:1.15;font-weight:630;letter-spacing:-.035em;overflow-wrap:anywhere;min-width:0}
+.state{grid-column:2;display:flex;align-items:center;gap:6px;font-size:12px;color:#a7bddb}
+.state:before{width:5px;height:5px}
+.node.current .state,.reported .state{color:var(--mint)}
+.node:nth-child(1){grid-area:2/1}
+.node:nth-child(2){grid-area:2/2;--accent:#97b4ff}
+.node:nth-child(3){grid-area:1/3;--accent:var(--violet)}
+.node:nth-child(4){grid-area:2/3;--accent:var(--violet)}
+.node:nth-child(5){grid-area:3/3;--accent:var(--violet)}
+.node:nth-child(6){grid-area:1/4/3/5;--accent:#7ed9f7}
+.node:nth-child(7){grid-area:2/4/4/5;--accent:#7ed9f7}
+.caption{padding:11px 21px;border-top:1px solid var(--line);flex-wrap:wrap}
+.caption .icon{color:#88afde}
+#follow,.range button{color:#bfd4f1;font-size:13px;line-height:1.4;font-weight:550;border-radius:6px;padding:6px 10px}
+#follow{color:var(--mint);border:1px solid #39676c}
+.grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(295px,1fr);gap:18px;margin-top:18px}
+.graph,.details{padding:19px 22px}
+.range{padding:3px;background:#0a1528;border:1px solid #2b3d5b;border-radius:9px;display:flex}
+.range button:hover,#follow:hover{background:#1e3455}
+.range [aria-pressed=true]{background:#2a4064;color:white}
+#rate{font-size:28px;line-height:1.4;letter-spacing:-.035em;font-weight:600}
+#plot{width:100%;height:124px;display:block;overflow:visible}
+figure{position:relative;margin-top:10px}
+#noSamples{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:13px;text-align:center}
+.rate-line{gap:8px;align-items:baseline}
+dl{display:grid;gap:11px;margin-top:18px}
+dl div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:baseline}
+dd{text-align:right;overflow-wrap:anywhere;font-size:14px;font-weight:550}
+#detailCopy{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);line-height:1.5}
+footer{padding:16px 0 24px}
+@media(max-width:900px){
+ #nodes{column-gap:4%;padding:22px 3%}.node{padding:12px;grid-template-columns:1fr}.tile{display:none}.state{grid-column:1}
+ .number{font-size:20px}.grid{grid-template-columns:minmax(0,1.2fr) minmax(260px,1fr);gap:12px}
+ .graph,.details{padding:16px}.crumb{display:none}
+}
+@media(max-width:680px){
+ header .shell{min-height:56px}.brand{font-size:18px}.heading{padding-block:17px;gap:9px}.heading .row{gap:8px}
+ .clock{display:flex;align-items:center;gap:8px}.clock b{font-size:16px}.clock span{order:-1}
+ .panel-title,.caption{padding:12px 14px}.panel-title .small,.localExtra{display:none}
+ #nodes{display:flex;flex-direction:column;align-items:stretch;gap:14px;padding:16px}
+ .node{grid-template-columns:32px minmax(72px,1fr) minmax(50px,1.4fr);gap:1px 8px;padding:9px 11px}
+ .tile{display:grid;width:30px;height:30px;border-radius:8px}.tile .icon{width:17px;height:17px}
+ .state{grid-column:2}.number{grid-column:3;grid-row:1/3;text-align:right;font-size:18px}
+ .node:before,.node:after{left:21px;right:auto;top:-6px}.node:after{top:auto;bottom:-6px}
+ .node:nth-child(6):after{display:block}.grid{grid-template-columns:minmax(0,1fr);margin-top:12px}
+ .details{order:-1}.range button{padding:7px 8px}.caption{font-size:12px}.graph,.details{padding:14px}
+ footer{font-size:12px}.name{font-size:13px}
+}
+@media(prefers-reduced-motion:reduce){#wires .trace{animation:none;stroke-dasharray:none}}
+</style>
+</head>
+<body>
+<header><div class="shell edge"><div class="row">
+<div class="brand"><svg width="27" height="26" viewBox="0 0 36 34" aria-hidden="true"><path fill="#69ead0" d="M3 4Q3 1 6 1H31L24 9H3ZM3 13H29L22 21H3Z"/><path fill="#f3fbff" d="M3 25H24L31 33H6Q3 33 3 30Z"/></svg><span>ERPFor<em>All</em></span></div>
+<span class="crumb">Migration workspace</span></div>
+<span class="small row"><i data-icon="lock"></i>Local<span class="localExtra">read-only monitor</span></span></div></header>
+<main class="shell">
+<div class="heading edge"><div><div class="row"><h1>Live migration</h1><span id="status" role="status">Connecting</span></div>
+<p id="note">Waiting for the local runner.</p></div><div class="clock"><b id="elapsed">00:00:00</b><span class="small">Elapsed time</span></div></div>
+<section class="panel" aria-labelledby="flowTitle">
+<div class="panel-title edge"><h2 class="row" id="flowTitle"><i data-icon="branch"></i>Stage flow</h2><span class="small" id="age">No updates yet</span></div>
+<div id="flow"><svg id="wires" aria-hidden="true"></svg><div id="nodes"></div></div>
+<div class="caption small edge"><span>Each stage counts its own records. Select a stage to inspect it.</span><button id="follow" hidden>Follow current stage</button></div>
+</section>
+<div class="grid">
+<section class="panel graph" aria-labelledby="graphTitle">
+<div class="edge"><h2 id="graphTitle">Throughput</h2>
+<div class="range" role="group" aria-label="Time window"><button data-span="15" aria-pressed="false">15s</button><button data-span="60" aria-pressed="true">1m</button><button data-span="300" aria-pressed="false">5m</button></div>
+</div>
+<div class="row rate-line"><strong id="rate">—</strong><span class="small">records / sec</span></div>
+<figure><svg id="plot" role="img" aria-label="Recent stage rates"></svg><span id="noSamples">Waiting for progress samples</span></figure>
+</section>
+<section class="panel details" aria-labelledby="detailTitle">
+<div class="edge"><h2 id="detailTitle">Current activity</h2><i data-icon="pulse"></i></div>
+<dl><div><dt>Stage</dt><dd id="stage">—</dd></div>
+<div><dt>Entity</dt><dd id="entity">—</dd></div>
+<div><dt id="countLabel">Entity records</dt><dd id="count">—</dd></div>
+<div><dt>Stage total</dt><dd id="total">—</dd></div></dl>
+<p class="small" id="detailCopy">The runner sends aggregate counts only.</p>
+</section>
+</div>
+<footer class="row"><i data-icon="lock"></i>Read-only on this device. No document content is shown.</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const names={
+ source:['Source','M4 6c0-4 16-4 16 0s-16 4-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0','Records read from the source using the selected project scope.'],
+ stage:['Stage','M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5','Records prepared for the migration. Staging alone does not confirm a write to the target.'],
+ 'dry-run':['Dry run','M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14M15 15l6 6M7 10l2 2 4-4','Records checked during a simulation. The target stays unchanged.'],
+ apply:['Apply','M4 5h10M4 12h16l-5-5m5 5-5 5M4 19h5','Records handled by the apply step. The project decides which records to load or archive.'],
+ resume:['Resume','M3 11a9 9 0 1 1 2 7M3 4v7h7M11 8l5 4-5 4z','Records handled after restarting from a checkpoint.'],
+ reconcile:['Reconcile','M4 6h16M4 12h7M4 18h6M14 16l2.5 2.5L22 12','Records checked against migration receipts. Review the reconciliation report for discrepancies.'],
+ audit:['Audit','M12 3 4 6v6c0 5 4 8 8 10 4-2 8-5 8-10V6zM8 12l3 3 5-6','Records checked in the local archive. The archive audit does not contact the target.']
+};
+const icons={lock:'M6 10h12v11H6zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',branch:'M4 10h5v5H4zM16 3h5v5h-5zM16 16h5v5h-5zM9 12h3V6h4M12 12v6h4',pulse:'M2 12h6l3-8 4 16 3-8h4'};
+const stages=Object.keys(names);
+const format=n=>n.toLocaleString('en-US',{maximumFractionDigits:1});
+const compact=new Intl.NumberFormat('en-US',{notation:'compact',maximumFractionDigits:1});
+const duration=n=>[Math.floor(n/3600),Math.floor(n/60)%60,Math.floor(n)%60].map(x=>String(x).padStart(2,'0')).join(':');
+function svg(name,attrs){
+ const el=document.createElementNS('http://www.w3.org/2000/svg',name);
+ for(const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
+ return el;
+}
+function icon(d){
+ const el=svg('svg',{class:'icon',viewBox:'0 0 24 24','aria-hidden':'true'});
+ el.append(svg('path',{d}));return el;
+}
+function span(cls,text){
+ const el=document.createElement('span');el.className=cls;el.textContent=text;return el;
+}
+for(const el of document.querySelectorAll('[data-icon]')) el.replaceWith(icon(icons[el.dataset.icon]));
+const nodes={},wires=[],observed=new Set(),samples=[];
+let current=null,connected=false,pin='',lastTick=0,windowSize=60,flash=0,tracking=false;
+let previous=null;
+const terminal=()=>['complete','failed','interrupted'].includes(current?.status);
+const stale=()=>current?.status==='running' && (current.age>=5 || performance.now()-lastTick>5000);
+const active=()=>connected && current?.status==='running' && !current.done && !stale() && stages.includes(current.stage);
+for(const stage of stages){
+ const node=document.createElement('button'), tile=span('tile','');
+ tile.append(icon(names[stage][1]));
+ node.className='node';node.setAttribute('aria-pressed','false');node.setAttribute('aria-controls','detailTitle');
+ const number=span('number','—'),state=span('state','No report');
+ node.append(tile,span('name',names[stage][0]),number,state);
+ node.onclick=()=>{
+  pin=pin===stage?'':stage;
+  details();
+  if(pin && matchMedia('(max-width:680px)').matches) $('detailTitle').scrollIntoView({block:'center'});
+ };
+ $('nodes').append(node);nodes[stage]={node,number,state};
+}
+$('follow').onclick=()=>{const was=pin;pin='';details();nodes[was]?.node.focus({preventScroll:true})};
+
+function layout(){
+ const box=$('flow').getBoundingClientRect(),vertical=matchMedia('(max-width:680px)').matches;
+ $('wires').replaceChildren();wires.length=0;
+ function link(a,b){
+  const l=nodes[a].node.getBoundingClientRect(),r=nodes[b].node.getBoundingClientRect();
+  let d;
+  if(vertical){
+   d='M '+(l.left-box.left+27)+' '+(l.bottom-box.top)+' V '+(r.top-box.top);
+  }else{
+   const x=l.right-box.left,y=l.top-box.top+l.height/2,xx=r.left-box.left,yy=r.top-box.top+r.height/2;
+   const mid=(x+xx)/2;
+   d='M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+yy+' '+xx+' '+yy;
+  }
+  const route=svg('path',{d,pathLength:100});
+  $('wires').append(route);wires.push({a,b,route});
+ }
+ if(vertical){
+  for(let i=1;i<stages.length;i++) link(stages[i-1],stages[i]);
+ }else{
+  link('source','stage');
+  for(const op of ['dry-run','apply','resume']) link('stage',op);
+  link('dry-run','reconcile');link('apply','reconcile');link('apply','audit');link('resume','reconcile');link('resume','audit');
+ }
+}
+function stopMotion(){
+ clearTimeout(flash);
+ for(const el of $('wires').querySelectorAll('.trace')) el.remove();
+}
+function animate(stage){
+ clearTimeout(flash);
+ const inbound=wires.filter(w=>w.b===stage);
+ const wire=inbound.find(w=>w.a===previous) || inbound.find(w=>observed.has(w.a)) || inbound[0] || wires[0];
+ if(!wire || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+ if(!$('wires').querySelector('.trace')){
+  const trace=wire.route.cloneNode();trace.classList.add('trace');$('wires').append(trace);
+ }
+ flash=setTimeout(stopMotion,730);
+}
+function details(){
+ const s=pin || (stages.includes(current?.stage)?current.stage:'');
+ const same=s && current?.stage===s;
+ const n=s?current?.totals[s]:0;
+ $('follow').hidden=!pin;
+ for(const stage of stages) nodes[stage].node.setAttribute('aria-pressed',String(stage===pin));
+ $('detailTitle').textContent=pin?'Stage details':terminal()?'Run summary':'Current activity';
+ $('stage').textContent=s?names[s][0]:'—';
+ $('entity').textContent=same?current.entity:'—';
+ $('count').textContent=same?format(current.count):'—';
+ $('total').textContent=s && observed.has(s)?format(n):'—';
+ $('detailCopy').textContent=s?names[s][2]:'The runner sends aggregate counts only.';
+ if(!pin && terminal()){
+  const visited=stages.filter(k=>observed.has(k));
+  const top=visited.slice().sort((a,b)=>current.totals[b]-current.totals[a])[0];
+  $('stage').textContent=top?names[top][0]:'—';
+  $('total').textContent=top?format(current.totals[top]):'—';
+  $('count').textContent=String(visited.length);
+  $('detailCopy').textContent='Counts can overlap across stages. Use the project receipts for final reconciliation.';
+ }
+ $('stage').previousElementSibling.textContent=!pin && terminal()?'Largest stage':'Stage';
+ $('countLabel').textContent=!pin && terminal()?'Reporting stages':'Entity records';
+ $('entity').parentNode.hidden=!!(!same);
+ $('count').parentNode.hidden=!!pin && !same;
+}
+
+function render(){
+ const status=!connected&&!terminal()?'offline':stale()?'stale':current?.status || 'waiting';
+ const labels={
+  offline:['Disconnected','amber','Reconnecting to the local runner. Counts reflect the last update.'],
+  waiting:['Waiting','muted','Waiting for the migration to start.'],
+  stale:['No recent progress','amber','The last reported counts remain visible while the runner is quiet.'],
+  running:['Running','mint',active()?names[current.stage][0]+' · '+current.entity+' · '+format(current.count)+' records':'Waiting for the next stage update.'],
+  complete:['Complete','mint','The run finished. Review the project receipts before signing off.'],
+  failed:['Failed','red','The run stopped. Check the protected receipts before retrying.'],
+  interrupted:['Interrupted','amber','Progress tracking stopped. Verify the run in the project receipts.']
+ };
+ const [label,tone,note]=labels[status];
+ if($('status').textContent!==label) $('status').textContent=label;
+ $('status').style.setProperty('--tone','var(--'+tone+')');
+ $('note').textContent=note;
+ if(!active()) stopMotion();
+ if(!current) return;
+ $('elapsed').textContent=duration(current.seconds);
+ $('age').textContent=terminal()?'Final update':!connected?'Offline':'Last event '+Math.floor(current.age)+'s ago';
+ $('rate').textContent=active()?format(current.rate):'—';
+ for(const s of stages){
+  const {node,number,state}=nodes[s];
+  const focus=active() && current.stage===s;
+  node.classList.toggle('current',focus);
+  node.classList.toggle('reported',!focus && observed.has(s));
+  number.textContent=observed.has(s)?format(current.totals[s]):'—';
+  state.textContent=focus?'Running':observed.has(s)?'Reported':'No report';
+ }
+ details();
+}
+
+function chart(){
+ const plot=$('plot'),w=Math.max(120,plot.clientWidth),h=96,end=current?.seconds||0;
+ const first=Math.max(0,end-windowSize),range=Math.max(1,end-first);
+ const rows=samples.filter(p=>p.at>=first);
+ const max=Math.max(1,...rows.map(p=>p.rate));
+ const x=t=>4+(w-54)*(t-first)/range,y=r=>9+(h-12)*(1-r/max);
+ plot.replaceChildren();
+ function text(left,top,content,anchor='start'){
+  const item=svg('text',{x:left,y:top,'text-anchor':anchor,'font-size':'11',fill:'#a8bdda'});item.textContent=content;plot.append(item);
+ }
+ for(let i=0;i<3;i++){
+  const r=max*i/2;
+  plot.append(svg('path',{d:'M4 '+y(r)+'H'+(w-50),stroke:'#304562','stroke-dasharray':i?'3 4':'none'}));
+  text(w-1,y(r)+4,compact.format(r),'end');
+ }
+ text(4,118,duration(first));text(w-50,118,duration(end),'end');
+ $('noSamples').hidden=rows.length>0;
+ $('noSamples').textContent=terminal()?'No samples during this session':'Waiting for progress samples';
+ plot.setAttribute('aria-label',rows.length?'Throughput reached '+format(max)+' records per second in the selected window':'No throughput samples');
+ const fill=svg('linearGradient',{id:'area',x2:'0',y2:'1'});
+ fill.append(svg('stop',{offset:0,'stop-color':'#69ead0','stop-opacity':'.28'}),svg('stop',{offset:1,'stop-color':'#69ead0','stop-opacity':'.02'}));
+ plot.append(fill);
+ let group=[];
+ function draw(){
+  if(!group.length)return;
+  const line='M'+group.map(s=>x(s.at)+' '+y(s.rate)).join('L');
+  const last=group[group.length-1];
+  plot.append(svg('path',{d:line+'V'+y(0)+'H'+x(group[0].at)+'Z',fill:'url(#area)'}));
+  plot.append(svg('path',{d:line,stroke:'#69ead0','stroke-width':2,fill:'none','stroke-linejoin':'round'}));
+  plot.append(svg('circle',{cx:x(last.at),cy:y(last.rate),r:3,fill:'#69ead0'}));group=[];
+ }
+ for(const p of rows){if(p.breakBefore)draw();group.push(p)}
+ draw();
+}
+for(const b of document.querySelectorAll('[data-span]')) b.onclick=()=>{
+ windowSize=Number(b.dataset.span);
+ for(const button of b.parentNode.children)button.setAttribute('aria-pressed',String(b===button));
+ chart();
+};
+new ResizeObserver(layout).observe($('nodes'));
+new ResizeObserver(chart).observe($('plot'));
+const stream=new EventSource('/events');
+stream.onmessage=message=>{
+ const next=JSON.parse(message.data);
+ const prior=current;
+ current=next;connected=true;lastTick=performance.now();
+ for(const s of stages) if(next.totals[s]>0||s===next.stage)observed.add(s);
+ const changed=prior && next.stage!==prior.stage;
+ if(changed){previous=prior.stage;stopMotion()}
+ if(active() && prior && next.totals[next.stage]>prior.totals[next.stage]) animate(next.stage);
+ if(active() && next.rate>0){
+  samples.push({at:next.seconds,rate:next.rate,breakBefore:!tracking || changed});
+  tracking=true;
+ }else{tracking=false}
+ while(samples.length && (samples[0].at<next.seconds-300 || samples.length>1600))samples.shift();
+ if(terminal()) stream.close();
+ render();chart();
+};
+stream.onerror=()=>{connected=false;tracking=false;render()};
+setInterval(()=>{
+ if(terminal()||!connected)return;
+ if(performance.now()-lastTick>5000){tracking=false;render()}
+},1000);
+</script>
+</body>
+</html>

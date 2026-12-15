@@ -1,0 +1,281 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Migration overview · ERPForAll</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142940;--dim:#566a7f;--line:#dce4ec;--ok:#087963;--arc:#385fbc;--hold:#aa500a;--brand:#174db6;--panel:#10233c}
+body{margin:0;background:#f4f7fb;color:var(--ink);font:14px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit}button,select,summary{cursor:pointer}button{border:none;background:none;padding:0}
+button:disabled{cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #4c95fe;outline-offset:2px}
+svg{flex:none}.ic{width:18px;height:18px;display:inline-block;vertical-align:middle}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,2.4vw,35px);letter-spacing:-.04em;line-height:1.2}h2{font-size:17px;letter-spacing:-.02em}h3{font-size:14px}
+small,.sub{font-size:13px;color:var(--dim)}.row,.edge,.btn,.nav,.brand{display:flex;align-items:center;gap:10px}.edge{justify-content:space-between}.stack{display:grid;gap:18px}
+aside{background:var(--panel);color:#e6eef9;position:fixed;inset:0 auto 0 0;width:226px;padding:26px 16px 22px;display:flex;flex-direction:column;overflow:auto}
+.brand{font-size:22px;font-weight:720;letter-spacing:-1px;padding:0 10px;color:white}.brand span{color:#6ae3cc}.brand svg{width:33px}
+aside h2{font-size:12px;color:#9ab0ca;letter-spacing:.02em;margin:35px 13px 11px;font-weight:550}
+nav{display:grid;gap:5px}.nav{padding:11px 13px;gap:12px;font-weight:520;color:#c2d1e4;border-radius:8px;width:100%;transition:background-color .15s}
+.nav:hover{background:#1d3450}.nav[aria-current=true]{background:#23415e;color:white}.nav[aria-current=true] svg{color:#63dec6}.nav b{margin-left:auto;color:#ffd89e;background:#644531;border-radius:6px;padding:0 7px;font-size:12px}
+.foot{margin-top:auto;padding:24px 10px 0;color:#aec0d6;font-size:12px}.foot .row{border-top:1px solid #344860;padding-top:17px;font-weight:600;color:#e0eaf6}
+main{margin-left:226px}.top{background:white;border-bottom:1px solid var(--line);padding:0 3.8%;height:64px;color:var(--dim);font-size:13px}.top strong{color:var(--ink);font-weight:600}.top .ic{width:16px}
+.wrap{max-width:1500px;margin:auto;padding:32px 3.8% 56px}.heading{margin-bottom:23px}.heading .sub{margin-top:7px}
+.btn,select{min-height:38px;border:1px solid #d0dbe6;background:#fff;padding:8px 13px;border-radius:8px;font-weight:550;white-space:nowrap;font-size:13px}
+.btn:hover,select:hover{background:#f3f7fc;border-color:#a6b7cf}.primary{background:var(--brand);color:#fff;border-color:var(--brand)}.primary:hover{background:#123f92}.btn:disabled{opacity:.5}
+.panel{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 4px #23385704;overflow:hidden}
+.above{padding:20px 23px 0}.chip{font-size:12px;font-weight:550;display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;background:#edf2f8;color:#47617c}
+.chip .ic{width:15px;height:15px}.ok{color:var(--ok);background:#e4f6f0}.arc{color:var(--arc);background:#edf2ff}.hold{color:var(--hold);background:#fff3e3}
+.flow{display:grid;grid-template-columns:174px minmax(100px,1fr) minmax(220px,27%);gap:0;align-items:center;margin:12px 23px 18px;position:relative}
+.stream{width:100%;height:193px;overflow:visible}.origin{display:grid;justify-items:start;gap:6px}.origin strong{font-size:clamp(24px,2.15vw,33px);line-height:1.2;letter-spacing:-.04em}
+.origin .row{font-weight:600;gap:7px}.origin .ic{color:var(--brand)}
+.ends{display:grid;gap:6px}.end{text-align:left;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px 12px 10px 16px;border-radius:0 8px 8px 0;min-height:57px;transition:filter .2s}.end span{font-weight:550;font-size:13px}.end b{font-size:17px;letter-spacing:-.03em}.end:hover:not(:disabled){filter:brightness(.96)}
+.note{border-top:1px solid #e6ebf2;background:#fafcfe;padding:13px 23px;display:flex;align-items:flex-start;gap:10px;color:var(--dim);font-size:13px}.note .ic{margin-top:1px;color:var(--brand)}
+.tools{padding:18px 22px;flex-wrap:wrap}.tools small{font-size:12px;font-weight:500}.tools .row{gap:8px}.search{position:relative}.search svg{position:absolute;top:10px;left:10px;color:#6b8299}.search input{border:1px solid #d0dbe6;border-radius:8px;width:215px;padding:8px 9px 8px 35px;font-size:13px;height:38px}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}th,td{padding:14px 12px;border-top:1px solid #e6ebf1}th{background:#f7f9fc;color:var(--dim);font-weight:500;font-size:12px;padding-block:11px}
+th button{font-weight:600}th button:hover,.name:hover{color:var(--brand)}th:first-child,td:first-child{text-align:left;padding-left:22px}td:nth-child(2),th:nth-child(2){text-align:left}
+td:nth-last-child(2),th:nth-last-child(2){padding-right:5px}td:last-child,th:last-child{padding-right:21px;width:40px}
+tbody tr{cursor:pointer}tbody tr:hover,tbody tr:focus-within{background:#f6faff}.name{font-weight:600;gap:11px;text-align:left}.ico{border-radius:8px;padding:7px;display:inline-flex;background:#eef3fc;color:#4169ad}
+td{font-size:13px}td .sub{font-size:12px}.track{display:flex;height:6px;width:96px;margin:0 0 0 auto;border-radius:5px;background:#edf1f8;overflow:hidden;gap:1px}.track i{min-width:3px}.track .ok{background:#17aa8c}.track .arc{background:#618aed}.track .hold{background:#f5a245}
+.details{color:#7a8c9f}.pager{padding:13px 22px;border-top:1px solid var(--line);font-size:13px;color:var(--dim)}.pager button{padding:5px;min-height:28px}.empty{padding:40px 20px;text-align:center;color:var(--dim)}.empty button{margin:14px auto 0}
+dialog{width:min(442px,100vw);max-height:100dvh;max-width:100vw;height:100dvh;margin:0 0 0 auto;border:0;box-shadow:0 0 30px #0c254a20;padding:0;color:var(--ink)}
+dialog::backdrop{background:#11244264}dialog[open]{animation:slide .18s ease-out}dialog header{padding:20px 24px;border-bottom:1px solid var(--line)}dialog header button{padding:6px}dialog article{padding:26px}dialog h2{font-size:24px;overflow-wrap:anywhere}dialog h3{margin:24px 0 8px}dialog .amount{padding:13px 0;border-bottom:1px solid var(--line)}dialog p{line-height:1.65;color:var(--dim)}
+code{display:block;padding:14px;border-radius:8px;background:#eef3fa;color:#1f436c;font-size:12px;overflow-wrap:anywhere;margin:10px 0}
+@keyframes slide{from{transform:translateX(35px);opacity:.5}}
+@media(max-width:1160px){aside{width:199px;padding-inline:10px}main{margin-left:199px}.wrap{padding-inline:3%}.flow{grid-template-columns:142px minmax(55px,1fr) 208px}.track{width:73px}td,th{padding-inline:8px}.tools{padding-inline:16px}}
+@media(max-width:1000px){aside{inset:auto;width:100%;position:static;padding:12px 16px;gap:12px;flex-direction:row;align-items:center}aside h2,.foot{display:none}nav{display:flex}.nav{white-space:nowrap;font-size:13px;width:auto;padding:8px;gap:6px}.brand{margin-right:auto;padding:0;font-size:19px}.brand svg{width:26px}main{margin:0}.top{height:51px}.wrap{padding-top:22px}}
+@media(max-width:790px){.top .stamp,.breakdown{display:none}.heading,.tools{align-items:flex-start;flex-direction:column}.heading{gap:16px}.tools .controls{width:100%}.search{flex:1;min-width:0}.search input{width:100%}aside{flex-wrap:wrap;gap:8px}nav{width:100%;overflow:auto}.nav{font-size:12px;gap:5px}.nav .ic{width:15px}.nav b{padding:0 4px}.top{padding:0 4%}.wrap{padding-inline:4%}td,th{padding-inline:6px}.name{white-space:normal;overflow-wrap:anywhere}}
+@media(max-width:600px){.top{display:none}.brand{font-size:18px}.nav svg{display:none}.nav{padding:7px 8px}.wrap{padding-top:19px}.heading{margin-bottom:15px}.heading .row{width:100%}.heading select{flex:1;min-width:0}.btn,select{padding-inline:10px}.above{padding:16px 14px 0}.above .chip{font-size:11px}.flow{display:block;margin:14px}.stream{display:none}.ends{gap:6px}.end{border-radius:7px;min-height:41px;padding:7px 10px}.origin{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;margin-bottom:12px}.origin small{width:100%}.origin strong{font-size:23px}.note{padding:12px 14px}.tools{padding:14px}.tools select{max-width:42%}tr{display:grid;grid-template-columns:1fr auto auto;align-items:center}td,th{padding:0;border:none}thead tr,tbody tr{padding:11px 14px;border-top:1px solid var(--line)}thead tr{background:#f7f9fc}td:first-child,th:first-child,td:last-child,th:last-child{padding:0}td:nth-child(2){grid-row:2;grid-column:1;padding-left:43px}td:first-child{grid-column:1;max-width:61vw}.name{gap:9px;font-size:13px}.name .ico{padding:6px}.name span:last-child{max-width:44vw}td .chip{font-size:11px;padding:3px 6px}td:nth-last-child(2){grid-row:2;grid-column:2}td:last-child{grid-row:1 / span 2;grid-column:3;width:18px}th:last-child,th:nth-child(2),th:nth-last-child(2){display:none}th:nth-child(3){padding-right:19px}td:nth-child(3){grid-column:2;grid-row:1;text-align:right;padding-right:6px}}
+@media(max-width:360px){aside{padding-inline:9px}nav{gap:1px;justify-content:space-between}.nav{padding:7px 4px;font-size:11px}.tools .controls{display:grid;grid-template-columns:1fr}.tools select{max-width:none;width:100%}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
+__FLOW_CSS__
+</style>
+<body>
+<aside>
+  <div class="brand"><svg viewBox="0 0 36 34" aria-hidden="true"><path fill="#69ead0" d="M3 4Q3 1 6 1H31L24 9H3ZM3 13H29L22 21H3Z"/><path fill="#f3fbff" d="M3 25H24L31 33H6Q3 33 3 30Z"/></svg><div>ERPFor<span>All</span></div></div>
+  <h2>Migration workspace</h2>
+  <nav aria-label="Workspace">
+    <button class="nav" data-mode="all"><i data-i="grid"></i>Overview</button>
+    <button class="nav" data-mode="hold"><i data-i="alert"></i>Review queue <b id="badge"></b></button>
+    <button class="nav" data-mode="arc"><i data-i="archive"></i>Archive</button>
+    <button class="nav" id="guide"><i data-i="book"></i>Guide</button>
+  </nav>
+  <div class="foot"><div class="row"><i data-i="lock"></i>Local snapshot</div><p style="margin:8px 0">Read-only · No connection to the source or target.</p></div>
+</aside>
+<main>
+  <div class="top edge"><div class="row"><i data-i="branch"></i> Migrations <i data-i="next"></i> <strong id="trail"></strong></div>
+    <div class="row stamp"><i data-i="clock"></i>Generated <time id="stamp"></time></div></div>
+  <div class="wrap"><div class="heading edge"><div><h1 id="heading">Migration overview</h1><p class="sub" id="subtitle"></p></div>
+    <div class="row"><select aria-label="Company" id="company"><option value="">All companies</option></select>
+    <button id="export" class="btn primary"><i data-i="download"></i>Export CSV</button></div></div>
+    <div class="stack">
+      <section id="pipeline" class="panel" aria-labelledby="flowtitle">
+        <div class="above edge">
+          <div class="row"><h2 id="flowtitle">Data flow</h2><button class="chip" id="scope"></button></div>
+          <div class="row switcher" aria-label="Visualization" role="group">
+            <button id="mapView" aria-pressed="true"><i data-i="branch"></i>Canvas</button>
+            <button id="summaryView" aria-pressed="false"><i data-i="chart"></i>Summary</button>
+          </div>
+        </div>
+        <div id="studio">
+          <div id="viewport" role="group" tabindex="0" aria-label="Flow canvas. Arrow keys pan, plus and minus zoom, zero fits the diagram.">
+            <div id="scene"><svg id="wires" aria-hidden="true"></svg><div id="nodes"></div></div>
+          </div>
+          <div class="dock edge">
+            <span id="hint">Drag to arrange · Select a node to inspect</span>
+            <div class="row">
+              <button id="zoomOut" aria-label="Zoom out" title="Zoom out">−</button>
+              <button id="zoom" title="Reset layout and zoom" aria-label="Reset layout and zoom">100%</button>
+              <button id="zoomIn" aria-label="Zoom in" title="Zoom in">+</button>
+              <button id="fit" aria-label="Fit diagram" title="Fit diagram"><i data-i="fit"></i></button>
+              <button id="expand" aria-label="Expand canvas" aria-pressed="false" title="Expand canvas"><i data-i="expand"></i></button>
+            </div>
+          </div>
+        </div>
+        <div class="flow" id="summary" hidden><div class="origin"><div class="row"><i data-i="database"></i><span id="source"></span></div><strong id="total"></strong><small id="coverage"></small></div>
+        <svg class="stream" id="stream" viewBox="0 0 480 193" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="blue"><stop stop-color="#6a91e9" stop-opacity=".45"/><stop offset="1" stop-color="#1bb398" stop-opacity=".7"/></linearGradient>
+            <linearGradient id="purple"><stop stop-color="#6a91e9" stop-opacity=".36"/><stop offset="1" stop-color="#537de2" stop-opacity=".59"/></linearGradient>
+            <linearGradient id="gold"><stop stop-color="#6a91e9" stop-opacity=".33"/><stop offset="1" stop-color="#eba040" stop-opacity=".69"/></linearGradient>
+          </defs>
+          <g id="ribbons"></g>
+        </svg>
+        <div class="ends">
+          <button class="end ok" data-bucket="ok"><span>Recorded</span><b id="ok"></b></button>
+          <button class="end arc" data-bucket="arc"><span>Archived</span><b id="arc"></b></button>
+          <button class="end hold" data-bucket="hold"><span>Needs review</span><b id="hold"></b></button>
+        </div></div>
+        <div class="note"><i data-i="info"></i><span id="advice"></span></div>
+      </section>
+      <section class="panel" aria-labelledby="ledger">
+        <div class="tools edge"><div class="row"><h2 id="ledger">Entities</h2><small aria-live="polite" id="matches"></small></div>
+        <div class="row controls"><label class="search"><i data-i="search"></i><input type="search" aria-label="Search entities" placeholder="Search entities" id="query" autocomplete="off"></label>
+        <select aria-label="Phase group" id="status"><option value="all">All outcomes</option><option value="ok">Recorded</option><option value="arc">Archived</option><option value="hold">Needs review</option></select></div></div>
+        <table><thead><tr><th><button data-sort="entity">Entity</button></th><th><button data-sort="company">Company</button></th><th><button data-sort="count">Records</button></th><th class="breakdown">Distribution</th><th><button data-sort="phase">Outcome</button></th><th aria-label="Open details"></th></tr></thead><tbody id="records"></tbody></table>
+        <div id="empty" class="empty" hidden><p id="reason"></p><button id="clear" class="btn">Reset filters</button></div>
+        <div class="pager edge"><span id="pages"></span><div class="row"><button class="btn" aria-label="Previous page" id="prev"><i data-i="prev"></i></button><button class="btn" aria-label="Next page" id="next"><i data-i="next"></i></button></div></div>
+      </section>
+    </div>
+  </div>
+</main>
+<dialog id="reader" aria-labelledby="detailtitle"><header class="edge"><h3 id="detailtitle"></h3><button aria-label="Close" id="close"><i data-i="close"></i></button></header><article id="detail"></article></dialog>
+<script type="application/json" id="data">__CHECKPOINT__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const data=JSON.parse($('data').textContent);
+const icons={
+ fit:'M3 9V4h5 M16 4h5v5 M21 15v5h-5 M8 20H3v-5 M8 9h8v6H8z',
+ expand:'M14 4h6v6 M20 4l-7 7 M4 14v6h6 M4 20l7-7',
+ grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+ alert:'M10.4 4.7a1.9 1.9 0 0 1 3.2 0l8 13.1a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3z M12 10v4m0 3v.2',
+ info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v5m0-9v.2',
+ archive:'M3 4h18v5H3z M5 9v11h14V9m-9 4h4',
+ lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3m-4 5v2',
+ next:'M9 6l6 6-6 6',prev:'M15 6l-6 6 6 6', close:'M6 6l12 12M18 6 6 18',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
+ branch:'M4 4v11a4 4 0 1 0 4 4 M9 13h3a5 5 0 0 0 5-5V4m-4 4 4-4 4 4 M4 15a4 4 0 0 1 4 4',
+ download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+ database:'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0',
+ book:'M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15',
+ users:'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M2 21q0-6 8-6t8 6M17 5q5 3 0 6m2 5q3 1 3 5',
+ mail:'M3 5h18v14H3z M3 6l9 7 9-7',
+ file:'M5 3h9l5 5v13H5z M14 3v6h5M9 13h6m-6 4h4',
+ check:'M3 13l6 6L21 5', chart:'M4 20V9m7 11V4m7 16v-7'
+};
+function svg(name,attr={}){
+ const el=document.createElementNS('http://www.w3.org/2000/svg',name);
+ for(const [k,v] of Object.entries(attr))el.setAttribute(k,v);
+ return el;
+}
+function icon(k){const s=svg('svg',{viewBox:'0 0 24 24',class:'ic',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'});s.append(svg('path',{d:icons[k]}));return s}
+document.querySelectorAll('[data-i]').forEach(el=>el.replaceWith(icon(el.dataset.i)));
+function tag(k,text,cls){const el=document.createElement(k);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el}
+const fmt=n=>n.toLocaleString('en-US'), phase=p=>p==='archived'?'arc':['verified','loaded','counted','variant_linked'].includes(p)?'ok':'hold';
+const labels={ok:'Recorded',arc:'Archived',hold:'Needs review'};
+const names={crm:'CRM',gl:'GL',hr:'HR',utm:'UTM',po:'PO',so:'SO',id:'ID'};
+const title=s=>s.split(/[._-]+/).filter(Boolean).map((x,i)=>names[x]||(i?x:x.charAt(0).toUpperCase()+x.slice(1))).join(' ');
+const companyName=c=>c==='Combined'?'Combined scope':c;
+const sum=t=>t.ok+t.arc+t.hold;
+const rows=data.rows.map(([company,entity,parts])=>{
+ const values={ok:0,arc:0,hold:0};
+ for(const [k,n] of Object.entries(parts))values[phase(k)]+=n;
+ return {company,entity,parts,values,count:sum(values),phase:values.hold?'hold':values.arc&&!values.ok?'arc':'ok'};
+});
+const order=new Intl.Collator('en',{numeric:true});
+for(const c of [...new Set(rows.map(r=>r.company))].sort(order.compare))$('company').add(new Option(companyName(c),c));
+$('source').textContent=data.source;
+$('trail').textContent=data.source+' → ERPForAll';
+$('stamp').textContent=new Date(data.at).toLocaleString('en-GB',{dateStyle:'medium',timeStyle:'short'});
+$('scope').append(icon(data.scope==='verified'?'check':'info'),data.scope==='verified'?'Scope matched':data.scope==='unknown'?'Scope unknown':'Check scope');
+const perPage=10;
+let page=0, sort='count',direction=-1,filtered=[];
+function ribbons(t){
+ const g=$('ribbons');g.replaceChildren();
+ if(!sum(t))return;
+ let y=38;
+ const widths=Object.values(t).map(n=>n?Math.sqrt(n):0);
+ const weight=widths.reduce((a,b)=>a+b,0);
+ widths.forEach((n,i)=>{
+  if(!n)return;
+  const h=n/weight*117,end=[33.5,96.5,159.5][i];
+  const upper=end-23,lower=end+23;
+  const d='M 5 '+y+' C 205 '+y+' 267 '+upper+' 476 '+upper+' V '+lower+' C 267 '+lower+' 205 '+(y+h)+' 5 '+(y+h)+'Z';
+  g.append(svg('path',{d,fill:'url(#'+['blue','purple','gold'][i]+')'}),svg('rect',{x:475,y:upper-1,width:5,height:48,rx:2,fill:['#17aa8c','#618aed','#f5a245'][i]}));
+  y+=h;
+ });
+ g.append(svg('rect',{x:1,y:36,width:6,height:121,rx:3,fill:'#4d79cd'}));
+}
+__FLOW_JS__
+function render(){
+ const subset=rows.filter(r=>!$('company').value||$('company').value===r.company);
+ const t={ok:0,arc:0,hold:0};
+ for(const r of subset)for(const k of Object.keys(t))t[k]+=r.values[k];
+ const total=sum(t),flagged=subset.filter(r=>r.values.hold).length;
+ $('badge').textContent=flagged;$('badge').hidden=!flagged;
+ $('total').textContent=fmt(total);
+ const plan=$('company').value?null:data.planned;
+ $('coverage').textContent=plan===null?'Checkpoint records':fmt(plan)+' planned';
+ for(const k of Object.keys(t))$(k).textContent=fmt(t[k]);
+ document.querySelectorAll('[data-bucket]').forEach(b=>b.disabled=!t[b.dataset.bucket]);
+ ribbons(t);
+ canvas.update(subset,t);
+ $('advice').textContent=!total?'No receipts in this selection. Check the project and run a dry run before applying data.':
+   plan!==null&&plan<total?'More receipts than planned. Verify the checkpoint against the selected scope.':
+   (flagged?'Review '+fmt(flagged)+' '+(flagged===1?'entity':'entities')+' before resuming. ':'')+
+   (plan!==null&&plan>total?fmt(plan-total)+' planned records have no receipt. ':'')+
+   (data.scope==='verified'?'Reconcile with the target to confirm business totals.':'Confirm the source snapshot and target generation before applying data.');
+ const mode=$('status').value;
+ $('heading').textContent=({all:'Migration overview',hold:'Review queue',arc:'Archive',ok:'Recorded entities'})[mode];
+ $('subtitle').textContent=data.source+' to ERPForAll · '+(mode==='all'?'Checkpoint summary by entity':mode==='hold'?'Entities with unresolved records':mode==='arc'?'Entities with archived records':'Entities with target receipts');
+ document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.mode===mode)));
+ const q=$('query').value.trim().toLowerCase();
+ filtered=subset.filter(r=>(mode==='all'||r.values[mode]>0)&&(title(r.entity)+' '+r.entity).toLowerCase().includes(q));
+ filtered.sort((a,b)=>direction*(sort==='count'?a.count-b.count:order.compare(a[sort],b[sort]))||order.compare(a.entity,b.entity));
+ for(const el of document.querySelectorAll('[data-sort]')){
+  const active=sort===el.dataset.sort;
+  el.parentElement.setAttribute('aria-sort',active?direction===1?'ascending':'descending':'none');
+  el.textContent=el.textContent.replace(/ [↑↓]$/,'')+(active?direction===1?' ↑':' ↓':'');
+ }
+ $('matches').textContent=fmt(filtered.length);
+ const body=$('records');body.replaceChildren();
+ for(const r of filtered.slice(page*perPage,(page+1)*perPage)){
+  const tr=tag('tr'),name=tag('button',null,'row name'),tile=tag('span',null,'ico');
+  const glyph=/mail|notif|inbox|outbox|campaign/.test(r.entity)?'mail':/employee|partner|contact|user/.test(r.entity)?'users':/ledger|account|stock/.test(r.entity)?'chart':'file';
+  tile.append(icon(glyph));name.append(tile,tag('span',title(r.entity)));
+  const cell=(el,cls)=>{const td=tag('td',null,cls);td.append(el);tr.append(td)};
+  cell(name);cell(tag('span',companyName(r.company),'sub'));cell(fmt(r.count));
+  const bar=tag('div',null,'track');const tags=[];
+  for(const [key,value] of Object.entries(r.values))if(value){
+   const part=tag('i',null,key);part.style.flexGrow=value;bar.append(part);tags.push(labels[key]+' '+fmt(value));
+  }
+  bar.title=tags.join(' · ');cell(bar,'breakdown');
+  cell(tag('span',r.values.hold?fmt(r.values.hold)+' to review':tags.length>1?'Mixed':labels[r.phase],'chip '+r.phase));
+  cell(icon('next'),'details');tr.onclick=()=>details(r);body.append(tr);
+ }
+ const n=filtered.length;
+ $('empty').hidden=n>0;$('clear').hidden=!rows.length;
+ $('reason').textContent=rows.length?'No entities match your filters.':'No records in this checkpoint yet.';
+ $('export').disabled=!n;$('prev').disabled=!page;$('next').disabled=(page+1)*perPage>=n;
+ $('pages').textContent=n?fmt(page*perPage+1)+'–'+fmt(Math.min(n,(page+1)*perPage))+' of '+fmt(n)+' entities':'0 entities';
+}
+function dialog(titleText){
+ $('detailtitle').textContent=titleText;
+ const box=$('detail');box.replaceChildren();if(!$('reader').open)$('reader').showModal();$('reader').scrollTop=0;return box;
+}
+function details(r){
+ const d=dialog('Entity details');d.append(tag('h2',title(r.entity)),tag('p',companyName(r.company)+' · '+fmt(r.count)+' records'),tag('h3','Checkpoint phases'));
+ for(const [k,n] of Object.entries(r.parts)){
+  const line=tag('div',null,'edge amount');line.append(tag('span',title(k),'chip '+phase(k)),tag('b',fmt(n)));d.append(line);
+ }
+ d.append(tag('h3','Next check'),tag('p',r.values.hold?'Resolve missing mappings or unconfirmed receipts. Check the original identifiers and target before retrying.':r.values.arc?'Check record counts, access and original references. Keep historical messages out of delivery queues.':'Compare external IDs and values with the source. A recorded load alone does not prove reconciliation.'));
+ d.append(tag('h3','Technical alias'),tag('code',r.entity));
+}
+$('guide').onclick=$('scope').onclick=()=>{
+ const d=dialog('Reading this snapshot');
+ const items=[['Canvas','Select a module to inspect its entities or an outcome to filter the table. Drag a node to arrange it. Drag the grid to pan, use the zoom controls or Ctrl + wheel, and select the percentage to restore the layout. The diagram groups receipts by technical alias. Lines show classifications, not live jobs.'],
+ ['Record flow','Each checkpoint entry contributes once. Flow bands show routing. The printed counts and table bars show volume. Company filters update the flow. Outcome filters select entities and preserve their full breakdown.'],
+ ['Recorded','Loaded, verified, counted or linked in the selected checkpoint. These phases have different levels of assurance. Open an entity to check its exact phases.'],
+ ['Archived','Historical records retained for reference. An archive does not establish an active transaction or consent to send email.'],
+ ['Needs review','Pending, rejected, counting, held or unknown outcomes require review. An unconfirmed write may already exist in the target.'],
+ ['Scope','A match means that the source snapshot and target generation labels agree with the project. A missing plan is unknown. A generated snapshot does not update automatically.'],
+ ['Export','CSV contains phase counts for all matching entities, across all result pages. Only aggregate counts are included.']];
+ for(const [h,p] of items)d.append(tag('h3',h),tag('p',p));
+};
+$('close').onclick=()=>$('reader').close();
+function refresh(){page=0;render()}
+function filter(mode){$('status').value=mode;$('query').value='';refresh()}
+for(const b of document.querySelectorAll('[data-mode]'))b.onclick=()=>filter(b.dataset.mode);
+for(const b of document.querySelectorAll('[data-bucket]'))b.onclick=()=>{filter(b.dataset.bucket);$('ledger').scrollIntoView({block:'nearest'})};
+for(const el of document.querySelectorAll('[data-sort]'))el.onclick=()=>{direction=sort===el.dataset.sort?-direction:1;sort=el.dataset.sort;refresh()};
+$('query').oninput=refresh;$('company').onchange=$('status').onchange=refresh;
+$('clear').onclick=()=>{$('company').value='';filter('all')};
+$('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()};
+$('export').onclick=()=>{
+ const lines=['Company,Entity,Phase,Count'];
+ for(const r of filtered)for(const [k,n] of Object.entries(r.parts))lines.push([r.company,r.entity,k,n].join(','));
+ const link=tag('a');link.href=URL.createObjectURL(new Blob([lines.join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}));
+ link.download='migration-summary.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+};
+render();
+</script></body></html>
