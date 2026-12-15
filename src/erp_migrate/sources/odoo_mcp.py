@@ -13,6 +13,7 @@ from ..local_http import local_client_options
 from .common import SourceError, odoo_company, page_size, projected, secret, service_url
 
 VIRTUAL = {"__xmlid", "__xmlids"}
+MATCH_BATCH = 500
 
 
 def add_xmlid_metadata(fields):
@@ -252,14 +253,23 @@ class McpSource:
             raise SourceError(f"Odoo MCP returned an invalid record page for {entity}")
         return rows
 
-    def _pages(self, call, entity, domain, fields):
-        last = 0
+    def _high_water(self, call, entity, domain):
         head = self._search(call, entity, domain, ["id"], order="id desc", limit=1)
         if not head:
-            return
+            return 0
+        if len(head) != 1 or not isinstance(head[0], dict):
+            raise SourceError(f"Invalid high-water response for {entity}")
         upper = head[0].get("id")
         if type(upper) is not int or upper <= 0:
             raise SourceError(f"Missing high-water ID for {entity}")
+        return upper
+
+    def _pages(self, call, entity, domain, fields, ceiling=None):
+        last = 0
+        probe = domain if ceiling is None else [*domain, ["id", "<=", ceiling]]
+        upper = self._high_water(call, entity, probe)
+        if ceiling is not None and upper > ceiling:
+            raise SourceError(f"Related rows exceed the high-water ID for {entity}")
         while last < upper:
             page = self._search(
                 call, entity, [*domain, ["id", ">", last], ["id", "<=", upper]], fields
@@ -269,24 +279,34 @@ class McpSource:
                     f"Records in {entity} changed before the high-water ID was read"
                 )
             for row in page:
-                current = row.get("id")
+                current = row.get("id") if isinstance(row, dict) else None
                 if type(current) is not int or not last < current <= upper:
                     raise SourceError(f"Unstable record order for {entity}")
                 last = current
             yield page
 
     def rows(self, entity, fields):
-        yield from self._rows(entity, fields, [])
+        yield from self._rows(entity, fields)
 
     def rows_matching(self, entity, fields, field, ids):
         """Keyset-read only related rows of the selected payroll company and period."""
         keys = sorted({odoo_company(k) for k in ids})
-        for start in range(0, len(keys), 500):
-            yield from self._rows(
-                entity, fields, [[field, "in", keys[start : start + 500]]]
-            )
+        if keys:
+            yield from self._rows(entity, fields, (field, keys))
 
-    def _rows(self, entity, fields, extra_domain):
+    def _matching_pages(self, call, entity, domain, fields, field, keys):
+        # Freeze one ID ceiling before reading the first batch. Each batch still
+        # needs its own final matching ID because related IDs can be sparse.
+        ceiling = None
+        if len(keys) > MATCH_BATCH:
+            ceiling = self._high_water(call, entity, domain)
+            if not ceiling:
+                return
+        for start in range(0, len(keys), MATCH_BATCH):
+            batch = [*domain, [field, "in", keys[start : start + MATCH_BATCH]]]
+            yield from self._pages(call, entity, batch, fields, ceiling)
+
+    def _rows(self, entity, fields, match=None):
         column_aliases = self._field_aliases(entity, fields)
         binary = entity == "ir.attachment" and "datas" in fields
         requested = list(
@@ -298,16 +318,18 @@ class McpSource:
                 ]
             )
         )
-        domain = [
-            *self.config.get("entities", {}).get(entity, {}).get("domain", []),
-            *extra_domain,
-        ]
+        domain = self.config.get("entities", {}).get(entity, {}).get("domain", [])
         # Several Odoo 16 MCP deployments still apply active_test to search_read unless
         # an explicit active domain is present. Historical salary lines refer to archived rules.
         if "active" in fields or entity in self._active_models:
             domain = [*domain, ["active", "in", [True, False]]]
         with self._connection() as call:
-            for page in self._pages(call, entity, domain, requested):
+            pages = (
+                self._pages(call, entity, domain, requested)
+                if match is None
+                else self._matching_pages(call, entity, domain, requested, *match)
+            )
+            for page in pages:
                 if VIRTUAL.intersection(fields):
                     refs = {r["id"]: [] for r in page}
                     filt = [["model", "=", entity], ["res_id", "in", list(refs)]]
