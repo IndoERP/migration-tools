@@ -141,6 +141,7 @@ struct Studio {
     new_from_source: bool,
     example: Option<TempDir>,
     path: Option<PathBuf>,
+    open_path: Option<String>,
     selected: Option<u32>,
     linking: Option<u32>,
     zoom: f32,
@@ -168,6 +169,7 @@ impl Studio {
             new_from_source: false,
             example: sample_dir().ok(),
             path: None,
+            open_path: None,
             selected: Some(3),
             linking: None,
             pan: Vec2::ZERO,
@@ -234,9 +236,15 @@ impl Studio {
                 == rfd::MessageDialogResult::Yes
     }
     fn open(&mut self, path: PathBuf) {
+        if self.task.is_some() {
+            return;
+        }
         let Ok(job) = read_job(&path) else {
             return self.fail("Cannot open this job. Check version, node types and layout.");
         };
+        if !self.confirm() {
+            return;
+        }
         self.path = Some(path);
         self.example = None;
         self.job = job;
@@ -563,6 +571,7 @@ impl eframe::App for Studio {
             return;
         }
         self.workspace(ui);
+        self.open_path_dialog(ui.ctx());
     }
 }
 impl Studio {
@@ -715,6 +724,25 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_job_by_path_does_not_run_it_or_drop_edits_on_invalid_input() {
+        let dir = sample_dir().unwrap();
+        let path = dir.path().join("review orders.json");
+        write_job(&path, &sample()).unwrap();
+        let mut studio = Studio::new();
+        studio.open(path.clone());
+        assert_eq!(studio.path.as_ref(), Some(&path));
+        assert!(!studio.dirty && studio.task.is_none());
+        assert!(!dir.path().join("ready.csv").exists());
+
+        studio.job.name = "Unsaved changes".into();
+        studio.changed();
+        studio.open(dir.path().join("missing.json"));
+        assert!(studio.error && studio.dirty);
+        assert_eq!(studio.job.name, "Unsaved changes");
+        assert_eq!(studio.path.as_ref(), Some(&path));
+    }
 
     #[test]
     fn sample_roundtrips_and_streams_the_same_rows_in_preview_and_export() {

@@ -51,35 +51,64 @@ impl Studio {
         self.status = "Add a source or open a job to start.".into();
     }
     fn browse(&mut self) {
-        if self.confirm()
-            && let Some(p) = rfd::FileDialog::new()
-                .add_filter("Job", &["json"])
-                .pick_file()
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("Job", &["json"])
+            .pick_file()
         {
             self.open(p)
         }
     }
+    pub(super) fn open_path_dialog(&mut self, ctx: &Context) {
+        let Some(mut path) = self.open_path.take() else {
+            return;
+        };
+        let mut accept = false;
+        let mut cancel = false;
+        let response = Modal::new(Id::unique("open-job-path")).show(ctx, |ui| {
+            ui.set_width(480.);
+            ui.heading("Open job by path");
+            ui.add_space(8.);
+            ui.label("Paste the full path to a local JSON job file.");
+            let field = ui.add(TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
+            if !field.lost_focus() {
+                field.request_focus();
+            }
+            let valid = Path::new(path.trim()).is_absolute();
+            accept = valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                accept |= ui.add_enabled(valid, Button::new("Open")).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if accept {
+            self.open(PathBuf::from(path.trim()));
+        } else if !cancel && !response.should_close() {
+            self.open_path = Some(path);
+        }
+    }
     pub(super) fn shortcuts(&mut self, ui: &mut Ui) {
-        if self.task.is_some() {
+        if self.task.is_some() || self.open_path.is_some() {
             return;
         }
         let pressed = |key, shift| {
             ui.input_mut(|i| {
-                i.modifiers.shift == shift
-                    && i.consume_key(
-                        if shift {
-                            Modifiers::COMMAND | Modifiers::SHIFT
-                        } else {
-                            Modifiers::COMMAND
-                        },
-                        key,
-                    )
+                i.consume_key(
+                    if shift {
+                        Modifiers::COMMAND | Modifiers::SHIFT
+                    } else {
+                        Modifiers::COMMAND
+                    },
+                    key,
+                )
             })
         };
         if pressed(Key::S, true) {
             self.save(true)
         } else if pressed(Key::S, false) {
             self.save(false)
+        } else if pressed(Key::O, true) {
+            self.open_path = Some(String::new())
         } else if pressed(Key::O, false) {
             self.browse()
         } else if pressed(Key::N, false) {
@@ -135,7 +164,7 @@ impl Studio {
                 ui,
                 "folder",
                 "Open",
-                &format!("Open job  ·  {cmd} O"),
+                &format!("Open job  ·  {cmd} O\nOpen by path  ·  {cmd} Shift O"),
                 ready,
             ) {
                 self.browse()
@@ -762,6 +791,26 @@ mod tests {
             .collect();
         output.drop_without_applying_deltas();
         labels
+    }
+
+    #[test]
+    fn open_path_uses_the_modifiers_on_the_key_event() {
+        let mut studio = Studio::new();
+        let ctx = Context::default();
+        render(
+            &mut studio,
+            &ctx,
+            vec2(1360., 825.),
+            vec![Event::Key {
+                key: Key::O,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+            }],
+        );
+        assert_eq!(studio.open_path.as_deref(), Some(""));
+        assert!(studio.task.is_none());
     }
 
     #[test]

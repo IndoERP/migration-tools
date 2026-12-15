@@ -47,7 +47,7 @@ cp examples/studio/*.csv examples/studio/*.json "$work/"
 cd "$work"
 ```
 
-Launch `erp-migration-studio` and use **Open** to inspect either JSON job. The built-in demo uses temporary files. Save real jobs beside private extracts outside the repository.
+Launch `erp-migration-studio` and use **Open** to inspect either JSON job. To open a file directly, press **Ctrl+Shift+O** (**Cmd+Shift+O** on macOS), paste its absolute path and press **Enter**. Opening a job does not run it. The built-in demo uses temporary files. Save real jobs beside private extracts outside the repository.
 
 | Job | Expected result |
 | --- | --- |
