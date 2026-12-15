@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from importlib.resources import files
+from importlib.resources import as_file, files
 from pathlib import Path
 
 import yaml
@@ -59,12 +59,14 @@ def load_project(path: Path, stack=()):
             name = parent.removeprefix("builtin:")
             if not re.fullmatch(r"[a-z0-9_-]+", name):
                 raise MigrationError("Invalid builtin profile name")
-            parent_path = Path(
-                str(files("erp_migrate").joinpath("profiles", name + ".yaml"))
-            )
+            if parent in stack:
+                raise MigrationError("Profile inheritance cycle")
+            resource = files("erp_migrate").joinpath("profiles", name + ".yaml")
+            with as_file(resource) as parent_path:
+                inherited = load_project(parent_path, (*stack, path, parent))
         else:
-            parent_path = path.parent / parent
-        result = merge(result, load_project(parent_path, (*stack, path)))
+            inherited = load_project(path.parent / parent, (*stack, path))
+        result = merge(result, inherited)
     return merge(result, raw)
 
 

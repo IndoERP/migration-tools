@@ -1,3 +1,5 @@
+import zipfile
+
 import pytest
 
 from erp_migrate.mapping import (
@@ -43,3 +45,19 @@ def test_scalar_inputs():
         field_value({"source": "x", "transform": "decimal"}, {"x": "NaN"}, None)
     with pytest.raises(MigrationError, match="Unmapped selection"):
         field_value({"source": "x", "map": {"a": "b"}}, {"x": "secret"}, None)
+
+
+def test_zip_profiles_inherit_and_detect_cycles(tmp_path, monkeypatch):
+    package = tmp_path / "app.zip"
+    with zipfile.ZipFile(package, "w") as z:
+        z.writestr("profiles/base.yaml", "version: 1")
+        z.writestr("profiles/addon.yaml", "extends: builtin:base")
+        z.writestr("profiles/cycle.yaml", "extends: builtin:cycle")
+    project = tmp_path / "project.yaml"
+    with zipfile.ZipFile(package) as z:
+        monkeypatch.setattr("erp_migrate.mapping.files", lambda _: zipfile.Path(z))
+        project.write_text("extends: builtin:addon")
+        assert load_project(project) == {"version": 1}
+        project.write_text("extends: builtin:cycle")
+        with pytest.raises(MigrationError, match="inheritance cycle"):
+            load_project(project)
