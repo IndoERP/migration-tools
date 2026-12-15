@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS archive (
     namespace TEXT, company INTEGER, xid TEXT, entity TEXT NOT NULL, source_key TEXT NOT NULL,
     payload TEXT NOT NULL, checksum TEXT NOT NULL, PRIMARY KEY(namespace,company,xid)
 );
+CREATE INDEX IF NOT EXISTS records_status ON records(namespace,company,entity,phase);
+CREATE INDEX IF NOT EXISTS archive_status ON archive(namespace,company,entity);
 CREATE TABLE IF NOT EXISTS blobs (sha256 TEXT PRIMARY KEY, content BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS deliveries (
     namespace TEXT, company INTEGER, signature TEXT, token TEXT NOT NULL,
@@ -64,12 +66,20 @@ class State:
         self.conn.row_factory = sqlite3.Row
         if not existing:
             self.conn.executescript(DDL)
+        # Bound the page cache independently of row count. Keep large stages
+        # on disk, with enough hot index pages to avoid random I/O per insert.
+        self.conn.execute("PRAGMA temp_store=FILE")
+        self.conn.execute("PRAGMA temp.cache_size=-65536")
+        self.conn.execute("PRAGMA main.cache_size=-16384")
         # The staging table lives only for this invocation. Raw rows are never logged.
         self.conn.execute("""CREATE TEMP TABLE stage (
             company INTEGER, entity TEXT, xid TEXT, source_key TEXT, payload TEXT, checksum TEXT,
             target_model TEXT, bound_id INTEGER,
-            PRIMARY KEY(company, xid), UNIQUE(company, entity, bound_id))""")
-        self.conn.execute("CREATE INDEX temp.stage_xid ON stage(xid)")
+            PRIMARY KEY(xid, company))""")
+        self.conn.execute(
+            "CREATE UNIQUE INDEX temp.stage_bound ON stage(company,entity,bound_id) "
+            "WHERE bound_id IS NOT NULL"
+        )
         self.conn.execute(
             "CREATE INDEX temp.stage_entity ON stage(company,entity,source_key)"
         )
@@ -115,7 +125,22 @@ class State:
         if establish and not found:
             self.conn.execute("INSERT INTO bindings VALUES(?,?,?)", (*args, policy))
 
-    def stage(self, company, alias, xid, source_key, values, checksum, *, target_model=None):
+    @contextmanager
+    def atomic_batch(self):
+        """Commit one bounded local batch, preserving any enclosing transaction."""
+        self.conn.execute("SAVEPOINT local_batch")
+        try:
+            yield
+        except BaseException:
+            self.conn.execute("ROLLBACK TO local_batch")
+            raise
+        finally:
+            self.conn.execute("RELEASE local_batch")
+
+    def stage(self, company, alias, xid, source_key, values, checksum=None, *, target_model=None):
+        payload = canonical(values)
+        if checksum is None:
+            checksum = hashlib.sha256(payload.encode()).hexdigest()
         try:
             self.conn.execute(
                 "INSERT INTO stage(company,entity,xid,source_key,payload,checksum,target_model) VALUES(?,?,?,?,?,?,?)",
@@ -124,7 +149,7 @@ class State:
                     alias,
                     xid,
                     canonical(source_key),
-                    canonical(values),
+                    payload,
                     checksum,
                     target_model,
                 ),
@@ -133,6 +158,14 @@ class State:
             raise MigrationError(
                 f"Duplicate source key in {alias} for company {company}"
             ) from None
+        return checksum
+
+    def index_stage(self):
+        # Bulk-sort the traversal index after ingestion. The primary key already
+        # protects uniqueness and serves shared-XID lookups during ingestion.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS temp.stage_order ON stage(company,entity,xid)"
+        )
 
     def batches(self, company, alias, size):
         cursor = self.conn.execute(
@@ -158,15 +191,16 @@ class State:
     def check_target_ids(self, company, batch, ids):
         """Track aliases across batches, including changes between preview and load."""
         try:
-            cursor = self.conn.executemany(
-                "UPDATE stage SET bound_id=:rid WHERE company=:company AND xid=:xid "
-                "AND (bound_id IS NULL OR bound_id=:rid)",
-                ({"company": company, "xid": row["xid"], "rid": ids.get(row["xid"])} for row in batch),
-            )
+            with self.atomic_batch():
+                cursor = self.conn.executemany(
+                    "UPDATE stage SET bound_id=:rid WHERE company=:company AND xid=:xid "
+                    "AND (bound_id IS NULL OR bound_id=:rid)",
+                    ({"company": company, "xid": row["xid"], "rid": ids.get(row["xid"])} for row in batch),
+                )
+                if cursor.rowcount != len(batch):
+                    raise MigrationError("A previously resolved target identity changed during the run")
         except sqlite3.IntegrityError:
             raise MigrationError("One target record resolves to multiple source keys in the same entity") from None
-        if cursor.rowcount != len(batch):
-            raise MigrationError("A previously resolved target identity changed during the run")
 
     def status(self, company):
         args = (self.namespace, company)
@@ -201,11 +235,15 @@ class State:
             (self.namespace, company),
         ).fetchone()
 
-    def brief(self, companies, binding, database):
+    def brief(self, companies, binding, database, *, status_rows=False):
         phases = Counter()
         runs = []
+        receipts = {}
         for company in companies:
-            for row in self.status(company):
+            rows = self.status(company)
+            if status_rows:
+                receipts[str(company)] = rows
+            for row in rows:
                 phases[row["phase"]] += row["count"]
             runs.append(self.run_evidence(company))
         proven = bool(binding) and all(
@@ -228,6 +266,7 @@ class State:
             next_check = "reconcile"
         return {
             "target_database": database,
+            **({"receipts": receipts} if status_rows else {}),
             "companies": len(companies),
             "phases": dict(phases),
             "planned": planned,
@@ -295,15 +334,9 @@ class State:
         """Commit one complete checkpoint phase before the next network operation."""
         if not records:
             return
-        self.conn.execute("SAVEPOINT receipt_batch")
-        try:
+        with self.atomic_batch():
             for row, target_id in records:
                 self.note(row, phase, target_id)
-        except BaseException:
-            self.conn.execute("ROLLBACK TO receipt_batch")
-            raise
-        finally:
-            self.conn.execute("RELEASE receipt_batch")
 
     def delivery(self, company, signature):
         import uuid
@@ -348,6 +381,15 @@ class State:
         return {"sha256": sha, "size": len(data)}
 
     def save_archive(self, row, blob_fields):
+        self.save_archives([row], blob_fields)
+
+    def save_archives(self, batch, blob_fields):
+        """Publish archived payloads and their content together, once per source batch."""
+        with self.atomic_batch():
+            for row in batch:
+                self._archive_row(row, blob_fields)
+
+    def _archive_row(self, row, blob_fields):
         args = (self.namespace, row["company"], row["xid"])
         prev = self.conn.execute(
             "SELECT checksum FROM archive WHERE namespace=? AND company=? AND xid=?",
@@ -355,14 +397,21 @@ class State:
         ).fetchone()
         if prev and prev[0] != row["checksum"]:
             raise MigrationError("Archived evidence differs from the existing snapshot")
+        payload = json.loads(row["payload"]) if blob_fields else None
         for field in blob_fields:
-            sha = json.loads(row["payload"])[field]["sha256"]
-            self.conn.execute(
-                "INSERT OR IGNORE INTO blobs SELECT * FROM blob_stage WHERE sha256=?",
+            sha = payload[field]["sha256"]
+            copied = self.conn.execute(
+                "INSERT INTO blobs SELECT * FROM blob_stage WHERE sha256=? "
+                "ON CONFLICT(sha256) DO NOTHING",
                 (sha,),
             )
+            if not copied.rowcount and not self.conn.execute(
+                "SELECT 1 FROM blobs WHERE sha256=?", (sha,)
+            ).fetchone():
+                raise MigrationError("Archive blob missing from staging")
         self.conn.execute(
-            "INSERT OR IGNORE INTO archive VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO archive VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(namespace,company,xid) DO NOTHING",
             (*args, row["entity"], row["source_key"], row["payload"], row["checksum"]),
         )
 
@@ -456,8 +505,8 @@ class State:
             "checksum": row["checksum"],
         }
 
-    def blob(self, company, xid, field, output):
-        data = self.archive_read(company, xid)["data"].get(field)
+    def verified_blob(self, data):
+        """Read and verify one blob without encoding it for export."""
         if not isinstance(data, dict) or not {"sha256", "size"} <= data.keys():
             raise MigrationError("Archive field has no blob")
         row = self.conn.execute(
@@ -469,14 +518,19 @@ class State:
             or len(row[0]) != data["size"]
         ):
             raise MigrationError("Archive blob checksum mismatch")
+        return row[0]
+
+    def blob(self, company, xid, field, output):
+        data = self.archive_read(company, xid)["data"].get(field)
+        content = self.verified_blob(data)
         if output:
             destination = Path(output)
             fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 with os.fdopen(fd, "wb") as file:
-                    file.write(row[0])
+                    file.write(content)
             except OSError:
                 destination.unlink(missing_ok=True)
                 raise
             return {**data, "output": str(output)}
-        return {**data, "base64": base64.b64encode(row[0]).decode("ascii")}
+        return {**data, "base64": base64.b64encode(content).decode("ascii")}

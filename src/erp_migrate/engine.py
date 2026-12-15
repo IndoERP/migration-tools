@@ -6,9 +6,10 @@ import difflib
 import json
 from contextlib import nullcontext
 from decimal import Decimal
+from itertools import chain, islice
 from pathlib import Path
 
-from . import acceptance, hr, mapping
+from . import acceptance, hr, mapping, progress
 from .mapping import MigrationError, digest, expression, external_id
 from .sources.common import SourceError
 from .state import State
@@ -261,30 +262,45 @@ def _stage(config, companies, sources, schemas, metas, state):
         company = c["target"]
         entities = _enabled(config, c)
         for alias in mapping.ordered(entities):
-            e = entities[alias]
-            archive = e.get("disposition") == "archive"
-            columns = mapping.source_fields(e) + hr.source_links(config, alias)
-            if archive and not e.get("fields"):
-                columns = list(schemas[(company, e["source"])])
-            accepted = excluded = 0
+            count[f"{company}/{alias}"] = _stage_entity(
+                config, c, entities, alias, sources[company], schemas, metas, state
+            )
+    state.index_stage()
+    return count
 
-            def ref(other, value, *, entities=entities, company=company):
-                if len(mapping.key_parts(entities[other])) != 1:
-                    raise MigrationError(
-                        f"Composite relationship to {other} needs a synthetic single key"
-                    )
-                known = state.conn.execute(
-                    "SELECT xid FROM stage WHERE company=? AND entity=? AND source_key=?",
-                    (company, other, mapping.canonical([str(value)])),
-                ).fetchall()
-                if len(known) != 1:
-                    raise MigrationError(
-                        f"Missing or ambiguous source record in {other}"
-                    )
-                return known[0][0]
 
-            for row in sources[company].rows(e["source"], columns):
-                if missing := set(columns) - row.keys():
+def _stage_entity(config, c, entities, alias, source, schemas, metas, state):
+    progress.report("stage", alias, 0)
+    company = c["target"]
+    e = entities[alias]
+    archive = e.get("disposition") == "archive"
+    columns = mapping.source_fields(e) + hr.source_links(config, alias)
+    if archive and not e.get("fields"):
+        columns = list(schemas[(company, e["source"])])
+    accepted = excluded = 0
+
+    def ref(other, value):
+        if len(mapping.key_parts(entities[other])) != 1:
+            raise MigrationError(
+                f"Composite relationship to {other} needs a synthetic single key"
+            )
+        known = state.conn.execute(
+            "SELECT xid FROM stage WHERE company=? AND entity=? AND source_key=?",
+            (company, other, mapping.canonical([str(value)])),
+        ).fetchall()
+        if len(known) != 1:
+            raise MigrationError(
+                f"Missing or ambiguous source record in {other}"
+            )
+        return known[0][0]
+
+    # Bound temporary transactions without retaining a page of attachments.
+    required = frozenset(columns)
+    rows = iter(source.rows(e["source"], columns))
+    for first in rows:
+        with state.atomic_batch():
+            for row in chain((first,), islice(rows, 999)):
+                if missing := required - row.keys():
                     raise MigrationError(
                         f"{alias}: extracted row lacks {sorted(missing)}"
                     )
@@ -320,7 +336,7 @@ def _stage(config, companies, sources, schemas, metas, state):
                             != "boolean"
                         ):
                             values[col] = ""
-                        if "ref" in expression(spec):
+                        if "ref" in mapped:
                             for value in filter(None, values[col].split(",")):
                                 if not state.contains(company, value):
                                     raise MigrationError(
@@ -333,7 +349,10 @@ def _stage(config, companies, sources, schemas, metas, state):
                                 f"{alias}: target requires company-specific ownership"
                             )
                         values["company_id/.id"] = "" if shared else str(company)
-                checksum = digest(values)
+                checksum = state.stage(
+                    company, alias, xid, keys, values,
+                    target_model=None if archive else e["model"],
+                )
                 if (
                     shared
                     and state.conn.execute(
@@ -344,15 +363,12 @@ def _stage(config, companies, sources, schemas, metas, state):
                     raise MigrationError(
                         f"{alias}: shared record has divergent company values"
                     )
-                state.stage(
-                    company, alias, xid, keys, values, checksum,
-                    target_model=None if archive else e["model"],
-                )
                 if config.get("employee_directory"):
                     hr.remember(state, config, company, alias, xid, row, shared)
                 accepted += 1
-            count[f"{company}/{alias}"] = {"selected": accepted, "filtered": excluded}
-    return count
+        progress.report("stage", alias, accepted)
+    progress.report("stage", alias, None)
+    return {"selected": accepted, "filtered": excluded}
 
 
 def _references(target, company, meta, rows, deferred=None):
@@ -575,6 +591,8 @@ def _execute(operation, config, companies, target, state, metas):
         roles = config.get("cutover", {}).get("roles", {})
         grouping_called = False
         for alias in order:
+            progress.report(operation, alias, 0)
+            e = entities[alias]
             if not grouping_called and roles.get(alias) in {
                 "opening-ledger",
                 "native-ledger",
@@ -584,9 +602,13 @@ def _execute(operation, config, companies, target, state, metas):
                 )
                 grouping_called = True
             if alias in grouped:
-                reports[f"{company}/{alias}"] = grouped[alias]
+                stats = grouped[alias]
+                reports[f"{company}/{alias}"] = stats
+                progress.report(operation, alias, stats["loaded"] + stats["matched"])
+                if not e.get("native_action"):
+                    progress.report(operation, alias, None)
                 continue
-            e = entities[alias]
+            processed = 0
             stats = {
                 "matched": 0,
                 "to_load": 0,
@@ -600,16 +622,18 @@ def _execute(operation, config, companies, target, state, metas):
             }
             for batch in state.batches(company, alias, batch_size):
                 if e.get("disposition") == "archive":
-                    for row in batch:
-                        if operation == "reconcile":
+                    fields = e.get("blobs", [])
+                    if operation == "reconcile":
+                        for row in batch:
                             evidence = state.archive_read(company, row["xid"])
                             if row["checksum"] != evidence["checksum"]:
                                 raise MigrationError(
                                     f"{alias}: archive differs from source"
                                 )
-                            for field in e.get("blobs", []):
-                                state.blob(company, row["xid"], field, None)
-                        elif operation == "dry-run":
+                            for field in fields:
+                                state.verified_blob(evidence["data"].get(field))
+                    elif operation == "dry-run":
+                        for row in batch:
                             existing = state.conn.execute(
                                 "SELECT checksum FROM archive WHERE namespace=? AND company=? AND xid=?",
                                 (state.namespace, company, row["xid"]),
@@ -618,40 +642,43 @@ def _execute(operation, config, companies, target, state, metas):
                                 raise MigrationError(
                                     f"{alias}: archive differs from existing evidence"
                                 )
-                        else:
-                            state.save_archive(row, e.get("blobs", []))
-                        stats["archived"] += 1
+                    else:
+                        state.save_archives(batch, fields)
+                    stats["archived"] += len(batch)
+                    progress.report(operation, alias, stats["archived"])
                     continue
                 delta, actual = _batch(
                     target, state, c, e, metas[(company, alias)], batch, operation
                 )
                 for k, v in delta.items():
                     stats[k] += v
-                if operation == "reconcile":
+                if operation == "reconcile" and sums:
                     for row in batch:
-                        for field, (left, right) in list(sums.items()):
-                            source_value = json.loads(row["payload"])[field]
+                        payload = json.loads(row["payload"])
+                        for field, (left, right) in sums.items():
+                            source_value = payload[field]
                             target_value = actual[row["xid"]][field]
                             sums[field] = [
                                 left + Decimal(str(source_value or 0)),
                                 right + Decimal(str(target_value or 0)),
                             ]
+                processed += len(batch)
+                progress.report(operation, alias, processed)
             if operation in ("reconcile", "dry-run"):
+                # Deduplicate only missing keys. A UNION of all historical and staged
+                # identities would materialize the entire snapshot before comparison.
                 extras = state.conn.execute(
                     """SELECT count(*) FROM (
-                    SELECT xid FROM records WHERE namespace=? AND company=? AND entity=?
-                    UNION SELECT xid FROM archive WHERE namespace=? AND company=? AND entity=?
-                    EXCEPT SELECT xid FROM stage WHERE company=? AND entity=?)""",
-                    (
-                        state.namespace,
-                        company,
-                        alias,
-                        state.namespace,
-                        company,
-                        alias,
-                        company,
-                        alias,
-                    ),
+                    SELECT r.xid FROM records r
+                    WHERE r.namespace=?1 AND r.company=?2 AND r.entity=?3
+                      AND NOT EXISTS (SELECT 1 FROM stage s
+                          WHERE s.company=?2 AND s.entity=?3 AND s.xid=r.xid)
+                    UNION
+                    SELECT a.xid FROM archive a
+                    WHERE a.namespace=?1 AND a.company=?2 AND a.entity=?3
+                      AND NOT EXISTS (SELECT 1 FROM stage s
+                          WHERE s.company=?2 AND s.entity=?3 AND s.xid=a.xid))""",
+                    (state.namespace, company, alias),
                 ).fetchone()[0]
                 if extras:
                     raise MigrationError(
@@ -663,13 +690,25 @@ def _execute(operation, config, companies, target, state, metas):
                     for f, v in sums.items()
                 }
             reports[f"{company}/{alias}"] = stats
+            if not e.get("native_action"):
+                progress.report(operation, alias, None)
         # Run workflows only after all parents and detail lines have been loaded.
         for alias in order:
             e = entities[alias]
             if e.get("native_action"):
                 for batch in state.batches(company, alias, batch_size):
                     _action(target, state, c, e, batch, operation)
+                progress.report(operation, alias, None)
     return reports
+
+
+def checkpoint_namespace(config):
+    return digest(
+        [
+            config["source_id"],
+            {k: config.get("target", {}).get(k) for k in ("url", "database", "id")},
+        ]
+    )
 
 
 def run(operation, project, **options):
@@ -724,12 +763,7 @@ def _run(operation, project, options):
         raise MigrationError(str(exc)) from None
     companies = _companies(config, options)
     response = {"version": 1, "operation": operation}
-    namespace = digest(
-        [
-            config["source_id"],
-            {k: config.get("target", {}).get(k) for k in ("url", "database", "id")},
-        ]
-    )
+    namespace = checkpoint_namespace(config)
     state = State(
         project.parent / config.get("state_path", ".migration-tools/state.sqlite3"),
         namespace,
@@ -748,6 +782,7 @@ def _run(operation, project, options):
                     [c["target"] for c in companies],
                     mapping.checkpoint_binding(config),
                     config.get("target", {}).get("database"),
+                    status_rows=options.get("status_rows", False),
                 )
                 if "original_files" in config:
                     from .original_files import brief_status
