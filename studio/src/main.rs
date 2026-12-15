@@ -20,15 +20,23 @@ mod mapper;
 const fn color(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
-const BG: Color32 = color(12, 19, 33);
-const PANEL: Color32 = color(19, 29, 47);
-const LINE: Color32 = color(44, 60, 82);
-const TEXT: Color32 = color(233, 241, 255);
-const DIM: Color32 = color(156, 176, 204);
-const MINT: Color32 = color(91, 226, 197);
-const BLUE: Color32 = color(111, 184, 255);
-const LILAC: Color32 = color(183, 161, 255);
-const GOLD: Color32 = color(255, 192, 114);
+mod chrome;
+mod workspace;
+use chrome::*;
+
+const BG: Color32 = color(18, 21, 26);
+const SUBTLE: Color32 = color(21, 25, 31);
+const PANEL: Color32 = color(29, 34, 41);
+const RAISED: Color32 = color(39, 46, 55);
+const LINE: Color32 = color(54, 64, 76);
+const TEXT: Color32 = color(232, 238, 244);
+const DIM: Color32 = color(162, 176, 193);
+const MINT: Color32 = color(86, 212, 239);
+const BLUE: Color32 = color(130, 180, 255);
+const LILAC: Color32 = color(190, 160, 255);
+const GOLD: Color32 = color(247, 190, 104);
+const DANGER: Color32 = color(255, 132, 134);
+const SUCCESS: Color32 = color(113, 220, 173);
 const TYPES: [&str; 7] = [
     "csv", "filter", "required", "rename", "select", "module", "output",
 ];
@@ -85,7 +93,7 @@ fn sample() -> Job {
                 .collect(),
             }),
             x: i as f32 * 214.,
-            y: 0.,
+            y: [42., -42., -42., 42.][i],
         })
         .collect();
     Job {
@@ -119,26 +127,6 @@ fn num(n: u64) -> String {
     }
     out
 }
-fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(DIM).size(11.0).strong());
-}
-fn button(ui: &mut Ui, text: &str, primary: bool) -> Response {
-    let label = RichText::new(text)
-        .color(if primary { BG } else { TEXT })
-        .strong();
-    ui.add(
-        Button::new(label)
-            .min_size(vec2(46., 31.))
-            .corner_radius(7)
-            .fill(if primary { MINT } else { LINE }),
-    )
-}
-fn frame() -> egui::Frame {
-    egui::Frame::NONE
-        .fill(PANEL)
-        .inner_margin(15)
-        .stroke(Stroke::new(1., LINE))
-}
 struct Task {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Stats>>,
@@ -167,6 +155,9 @@ struct Studio {
     stats: Stats,
     elapsed: Duration,
     last_dry: bool,
+    library_query: String,
+    hide_library: bool,
+    hide_inspector: bool,
 }
 impl Studio {
     fn new() -> Self {
@@ -191,6 +182,9 @@ impl Studio {
             stats: Stats::default(),
             elapsed: Duration::ZERO,
             last_dry: true,
+            library_query: String::new(),
+            hide_library: false,
+            hide_inspector: false,
         }
     }
     fn fail(&mut self, msg: &str) {
@@ -209,6 +203,7 @@ impl Studio {
         self.stats = Stats::default();
         self.elapsed = Duration::ZERO;
         self.error = false;
+        self.last_dry = true;
         self.dirty = true;
         self.status = "Edited · Validate the job before export".into()
     }
@@ -428,136 +423,7 @@ impl Studio {
             Err(_) => self.fail("Worker stopped unexpectedly. Check the output folder."),
         }
     }
-    fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("ERPForAll").size(20.).strong().color(MINT));
-            ui.label(RichText::new("Migration Studio").size(17.).strong());
-            ui.separator();
-            ui.add_enabled_ui(self.task.is_none(), |ui| {
-                if button(ui, "New", false).clicked() && self.confirm() {
-                    self.job = Job {
-                        version: 1,
-                        name: "Untitled".into(),
-                        nodes: vec![],
-                        links: vec![],
-                    };
-                    self.selected = None;
-                    self.linking = None;
-                    self.path = None;
-                    self.example = None;
-                    self.undo.clear();
-                    self.redo.clear();
-                    self.fit = true;
-                    self.changed();
-                }
-                if button(ui, "Open", false).clicked()
-                    && self.confirm()
-                    && let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Job", &["json"])
-                        .pick_file()
-                {
-                    self.open(p)
-                }
-                if button(ui, if self.dirty { "Save *" } else { "Save" }, false).clicked() {
-                    self.save(false)
-                }
-                if button(ui, "Save as", false).clicked() {
-                    self.save(true)
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(!self.undo.is_empty(), Button::new("Undo"))
-                    .clicked()
-                {
-                    self.history(true)
-                }
-                if ui
-                    .add_enabled(!self.redo.is_empty(), Button::new("Redo"))
-                    .clicked()
-                {
-                    self.history(false)
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(t) = &self.task {
-                    if button(ui, "Cancel run", false).clicked() {
-                        t.cancel.store(true, Ordering::Release)
-                    }
-                } else {
-                    if button(ui, "Run job", true).clicked() {
-                        self.start(false)
-                    }
-                    if button(ui, "Validate", false).clicked() {
-                        self.start(true)
-                    }
-                }
-            });
-        });
-    }
-    fn palette(&mut self, ui: &mut Ui) {
-        if button(ui, "Connect source", true)
-            .on_hover_text("Inspect metadata and draft a new CSV job")
-            .clicked()
-        {
-            self.discovery = Some(discovery::Discovery::new());
-            self.linking = None;
-        }
-        ui.add_space(12.);
-        caption(ui, "COMPONENTS");
-        ui.add_space(8.);
-        for kind in TYPES {
-            let (code, name, tint, ..) = spec(kind);
-            let label = RichText::new(format!("{code:>3}  {name}"))
-                .color(tint)
-                .monospace()
-                .size(13.);
-            let resp = ui.add_sized(
-                [ui.available_width(), 40.],
-                Button::new(label).fill(BG).corner_radius(7),
-            );
-            if resp
-                .on_hover_text("Insert after selection or add to the canvas")
-                .clicked()
-            {
-                self.insert(kind);
-            }
-            ui.add_space(3.);
-        }
-        ui.add_space(15.);
-        ui.separator();
-        ui.add_space(10.);
-        caption(ui, "CONNECT");
-        ui.add_space(6.);
-        ui.label(
-            RichText::new(
-                "Select the output dot, then the next input. Drag the background to pan.",
-            )
-            .size(13.)
-            .color(DIM),
-        );
-        ui.add_space(16.);
-        if button(ui, "Arrange nodes", false).clicked() {
-            if let Ok(ids) = validate(&self.job) {
-                self.change();
-                for (i, id) in ids.iter().enumerate() {
-                    if let Some(n) = self.job.nodes.iter_mut().find(|n| n.id == *id) {
-                        n.x = i as f32 * 214.;
-                        n.y = 0.
-                    }
-                }
-                self.fit = true
-            } else {
-                self.fail("Connect a complete job before arranging it.")
-            }
-        }
-    }
-    fn insert(&mut self, kind: &str) {
-        if self.job.nodes.len() >= 100 {
-            return self.fail("A job supports up to 100 components.");
-        }
-        let id = (1..=101)
-            .find(|v| self.job.nodes.iter().all(|n| n.id != *v))
-            .unwrap();
+    fn insert(&mut self, kind: &str, drop_at: Option<Vec2>) {
         if matches!(kind, "csv" | "module" | "output")
             && let Some(index) = self.job.nodes.iter().position(|n| n.kind == kind)
         {
@@ -565,11 +431,17 @@ impl Studio {
             if kind == "module" {
                 self.edit_mapping(index);
             } else {
-                self.fail("This job already has that component. Edit the selected node.");
+                self.linking = None;
             }
             return;
         }
 
+        if self.job.nodes.len() >= 100 {
+            return self.fail("A job supports up to 100 components.");
+        }
+        let id = (1..=101)
+            .find(|v| self.job.nodes.iter().all(|n| n.id != *v))
+            .unwrap();
         // Keep mapping last, even when inserting a transform with the module selected.
         let selected = self.job.nodes.iter().find(|n| Some(n.id) == self.selected);
         let before = if kind == "module" {
@@ -611,7 +483,7 @@ impl Studio {
             self.job.links.retain(|l| l.to != next);
             self.job.links.push(Link { from: id, to: next });
             for n in &mut self.job.nodes {
-                if n.x >= x && Some(n.id) != from {
+                if drop_at.is_none() && n.x >= x && Some(n.id) != from {
                     n.x += 214.;
                 }
             }
@@ -619,18 +491,19 @@ impl Studio {
         if let Some(prev) = from {
             self.job.links.push(Link { from: prev, to: id });
         }
+        let pos = drop_at.unwrap_or(vec2(x, y));
         self.job.nodes.push(Node {
             id,
             kind: kind.into(),
-            x,
-            y,
+            x: pos.x,
+            y: pos.y,
             key: String::new(),
             value: String::new(),
             mapping: (kind == "module").then(Mapping::default),
         });
         self.selected = Some(id);
         self.linking = None;
-        self.fit = true;
+        self.fit = drop_at.is_none();
     }
     fn choose_csv(&mut self, index: usize) {
         let Some(root) = self.path.as_deref().and_then(Path::parent) else {
@@ -651,151 +524,6 @@ impl Studio {
             self.change();
             self.job.nodes[index].key = relative;
         }
-    }
-    fn inspector(&mut self, ui: &mut Ui) {
-        caption(ui, "JOB");
-        ui.add_space(4.);
-        let before = self.job.clone();
-        if ui.text_edit_singleline(&mut self.job.name).changed() {
-            self.remember(before)
-        }
-        ui.add_space(6.);
-        ui.label(
-            RichText::new(if self.example.is_some() {
-                "Temporary sample"
-            } else if self.path.is_none() {
-                "Save to set working folder"
-            } else {
-                "Relative to job folder"
-            })
-            .color(DIM)
-            .size(12.),
-        );
-        ui.add_space(12.);
-        ui.separator();
-        ui.add_space(12.);
-        let Some(idx) = self
-            .job
-            .nodes
-            .iter()
-            .position(|n| Some(n.id) == self.selected)
-        else {
-            caption(ui, "PROPERTIES");
-            ui.label("Select a component to edit its settings.");
-            return;
-        };
-        let old = self.job.clone();
-        let node = &mut self.job.nodes[idx];
-        let id = node.id;
-        let (_, name, tint, key, value) = spec(&node.kind);
-        ui.label(RichText::new(name).size(18.).strong().color(tint));
-        ui.add_space(14.);
-        if node.kind == "module" {
-            caption(ui, "TARGET MODEL");
-            ui.label(if node.key.is_empty() {
-                "Not configured"
-            } else {
-                &node.key
-            });
-            ui.add_space(6.);
-            let count = node.mapping.as_ref().map_or(0, |m| m.fields.len());
-            ui.colored_label(BLUE, format!("{count} mapped fields"));
-            ui.add_space(10.);
-            if button(ui, "Edit mapping", true).clicked() {
-                self.edit_mapping(idx);
-            }
-            ui.add_space(6.);
-            ui.label(RichText::new("Start with a standard module or map your own model. Output is a CSV file for review.").color(DIM).size(12.));
-        } else {
-            let csv = node.kind == "csv";
-            caption(ui, key);
-            ui.add_space(3.);
-            let mut edit = ui.text_edit_singleline(&mut node.key).changed();
-            if !value.is_empty() {
-                ui.add_space(10.);
-                caption(ui, value);
-                ui.add_space(3.);
-                edit |= ui.text_edit_singleline(&mut node.value).changed();
-            }
-            ui.add_space(7.);
-            let tip = match node.kind.as_str() {
-                "csv" => "Use a relative path within the job folder. Empty delimiter means comma.",
-                "output" => "Choose a new file. Existing files are never overwritten.",
-                "required" => "A blank value stops the job before output is published.",
-                "select" => "Comma-separated names. Column order is preserved.",
-                "filter" => "Only exact matches pass. All other rows count as filtered.",
-                _ => "Use an existing field and a distinct new name.",
-            };
-            ui.label(RichText::new(tip).color(DIM).size(12.));
-            if edit {
-                self.remember(old)
-            }
-
-            if csv {
-                ui.add_space(6.);
-                if button(ui, "Choose CSV", false).clicked() {
-                    self.choose_csv(idx);
-                }
-            }
-        }
-        ui.add_space(16.);
-        ui.horizontal_wrapped(|ui| {
-            if button(ui, "Disconnect", false).clicked() {
-                self.change();
-                self.job.links.retain(|l| l.from != id && l.to != id);
-                self.linking = None;
-            }
-            if button(ui, "Remove", false).clicked() {
-                self.change();
-                self.job.nodes.remove(idx);
-                self.job.links.retain(|l| l.from != id && l.to != id);
-                self.selected = None;
-                self.linking = None;
-            }
-        });
-        ui.add_space(16.);
-        ui.separator();
-        ui.add_space(10.);
-        match validate(&self.job) {
-            Ok(_) => {
-                ui.colored_label(MINT, "Connected");
-            }
-            Err(e) => {
-                ui.colored_label(GOLD, e);
-            }
-        }
-    }
-    fn footer(&self, ui: &mut Ui) {
-        let seconds = self.elapsed.as_secs_f64();
-        let speed = if seconds > 0. {
-            self.stats.read as f64 / seconds
-        } else {
-            0.
-        };
-        ui.horizontal(|ui| {
-            for (label, v) in [
-                ("INPUT", num(self.stats.read)),
-                ("FILTERED", num(self.stats.filtered)),
-                (
-                    if self.last_dry {
-                        "CANDIDATES"
-                    } else {
-                        "OUTPUT"
-                    },
-                    num(self.stats.written),
-                ),
-                ("ROWS / SEC", num(speed as u64)),
-                ("DURATION", format!("{seconds:.2} s")),
-            ] {
-                ui.vertical(|ui| {
-                    ui.set_width(148.);
-                    caption(ui, label);
-                    ui.label(RichText::new(v).size(20.).strong());
-                });
-            }
-        });
-        ui.add_space(5.);
-        ui.colored_label(if self.error { GOLD } else { MINT }, &self.status);
     }
 }
 impl eframe::App for Studio {
@@ -834,34 +562,49 @@ impl eframe::App for Studio {
             }
             return;
         }
+        self.workspace(ui);
+    }
+}
+impl Studio {
+    fn workspace(&mut self, ui: &mut Ui) {
+        self.shortcuts(ui);
         Panel::top("header")
-            .exact_size(62.)
+            .exact_size(53.)
             .resizable(false)
-            .frame(frame())
+            .frame(frame().inner_margin(Margin::symmetric(13, 10)))
             .show(ui, |ui| self.toolbar(ui));
         Panel::bottom("run")
-            .exact_size(112.)
+            .exact_size(86.)
             .resizable(false)
-            .frame(frame())
-            .show(ui, |ui| self.footer(ui));
-        Panel::left("library")
-            .exact_size(192.)
-            .resizable(false)
-            .frame(frame())
+            .frame(frame().inner_margin(0))
             .show(ui, |ui| {
-                ui.add_enabled_ui(self.task.is_none(), |ui| {
-                    ScrollArea::vertical().show(ui, |ui| self.palette(ui));
-                });
+                ui.spacing_mut().item_spacing.y = 0.;
+                self.footer(ui)
             });
-        Panel::right("properties")
-            .exact_size(255.)
-            .resizable(false)
-            .frame(frame())
-            .show(ui, |ui| {
-                ui.add_enabled_ui(self.task.is_none(), |ui| {
-                    ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+        if !self.hide_library {
+            Panel::left("library")
+                .default_size(214.)
+                .size_range(204.0..=280.0)
+                .resizable(true)
+                .frame(frame())
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(self.task.is_none(), |ui| {
+                        ScrollArea::vertical().show(ui, |ui| self.palette(ui));
+                    });
                 });
-            });
+        }
+        if !self.hide_inspector {
+            Panel::right("properties")
+                .default_size(266.)
+                .size_range(253.0..=360.0)
+                .resizable(true)
+                .frame(frame())
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(self.task.is_none(), |ui| {
+                        ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+                    });
+                });
+        }
         CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BG))
             .show(ui, |ui| self.canvas(ui));
@@ -962,7 +705,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ERPForAll Migration Studio",
         options,
-        Box::new(|_| Ok(Box::new(Studio::new()))),
+        Box::new(|cc| {
+            theme(&cc.egui_ctx);
+            Ok(Box::new(Studio::new()))
+        }),
     )
 }
 
@@ -995,7 +741,7 @@ mod tests {
     fn cancelling_or_reapplying_an_existing_mapping_does_not_dirty_the_job() {
         let mut studio = Studio::new();
         let existing = studio.job.nodes[2].clone();
-        studio.insert("module");
+        studio.insert("module", None);
         assert!(studio.editor.is_some());
         studio.finish_mapping(None);
         assert!(studio.editor.is_none());
@@ -1018,9 +764,9 @@ mod tests {
     #[test]
     fn projected_headers_follow_links_then_selection_and_rename() {
         let mut studio = Studio::new();
-        studio.insert("select");
+        studio.insert("select", None);
         studio.job.nodes.last_mut().unwrap().key = "quantity,ref".into();
-        studio.insert("rename");
+        studio.insert("rename", None);
         let rename = studio.job.nodes.last_mut().unwrap();
         rename.key = "ref".into();
         rename.value = "id".into();
@@ -1039,7 +785,7 @@ mod tests {
         studio.job.links.truncate(1);
         studio.job.links.push(Link { from: 2, to: 4 });
         studio.selected = Some(1);
-        studio.insert("module");
+        studio.insert("module", None);
         assert_eq!(studio.selected, Some(3));
         assert!(studio.job.links.contains(&Link { from: 2, to: 3 }));
         assert!(studio.job.links.contains(&Link { from: 3, to: 4 }));
@@ -1063,7 +809,7 @@ mod tests {
         assert!(read_job(&path).is_err());
         studio.history(true);
         assert_eq!(validate(&studio.job).unwrap(), [1, 2, 4]);
-        studio.insert("output");
+        studio.insert("output", None);
         assert!(studio.undo.is_empty());
         assert_eq!(studio.redo.len(), 1);
     }

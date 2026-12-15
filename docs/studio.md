@@ -2,6 +2,22 @@
 
 Use the Rust desktop editor to prepare a CSV extract for one ERPForAll model. The command-line runner uses the same streaming engine. Both work locally. A separate Python command turns the prepared CSV and saved job into a migration project for review.
 
+## Work on the canvas
+
+Open the sample and choose **Validate** to check 100,000 synthetic orders without writing an output file. The filter keeps 75,000 rows. To try an edit, select **Module mapping**, drag **Require value** above the link from **Filter rows** and enter `ref` in **Required column** in the inspector. Validate again. The new check runs before the mapping and each card shows how many rows passed.
+
+Click a library item to insert it at the selected step, or drag it to choose a position without moving existing cards. Press Escape to cancel a drag. Drag empty space to pan and scroll over a point to zoom. Press **F** or double-click the background to fit the flow. Drag the side panel dividers to resize them or toggle either panel from the toolbar.
+
+| Action | Shortcut |
+| --- | --- |
+| Find a component | Cmd+F |
+| New, open, save, save as | Cmd+N, Cmd+O, Cmd+S, Cmd+Shift+S |
+| Undo or redo a canvas edit | Cmd+Z, Cmd+Shift+Z |
+| Remove the selected step and its links | Delete or Backspace |
+| Validate without writing output | Cmd+Enter |
+
+Use Ctrl in place of Cmd on Windows and Linux. **Run job** writes a CSV. When editing a real project, save the job beside its input file and check the destination path first.
+
 ## Discover a source
 
 Choose **Connect source** to inspect technical metadata. Run `python -m pip install -e .` and put the resulting `erp-migrate-discover` executable on PATH before launching the desktop editor. When using a virtual environment, launch Studio from the activated shell. A packaged app can provide the same helper in its Resources directory.

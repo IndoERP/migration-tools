@@ -7,7 +7,8 @@ use std::collections::HashSet;
 const TRANSFORMS: [&str; 8] = [
     "copy", "trim", "upper", "lower", "integer", "decimal", "boolean", "date",
 ];
-const ROW: f32 = 38.;
+const ROW: f32 = 42.;
+const CONTROL: f32 = 28.;
 
 pub(super) struct Editor {
     node: Node,
@@ -15,7 +16,7 @@ pub(super) struct Editor {
     headers: Result<Vec<String>, String>,
     template: usize,
     confirm_replace: bool,
-    scroll_to_end: bool,
+    scroll_to: Option<usize>,
 }
 
 fn match_header(target: &str, headers: &[String]) -> Option<String> {
@@ -96,27 +97,53 @@ fn identifier(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn issue(mapping: &Mapping, headers: Option<&[String]>) -> Option<(usize, &'static str)> {
+fn is_key(field: &Field) -> bool {
+    matches!(field.target.as_str(), "id" | "external_id")
+}
+
+// The project bridge needs one stable key. Keep draft edits possible while
+// showing the same requirements, even before a CSV has been attached.
+fn field_issues(mapping: &Mapping, headers: Option<&[String]>) -> Vec<Option<&'static str>> {
     let mut targets = HashSet::new();
-    for (index, field) in mapping.fields.iter().enumerate() {
+    let columns = headers.map(|names| names.iter().collect::<HashSet<_>>());
+    let mut seen_key = false;
+    let mut issues = Vec::with_capacity(mapping.fields.len());
+    for field in &mapping.fields {
+        let key = is_key(field);
+        let duplicate_key = key && seen_key;
+        seen_key |= key;
         let reason = if !identifier(&field.target) {
-            "Choose a valid technical target name."
+            Some(
+                "Start the field name with a letter or underscore. Use only letters, digits and underscores.",
+            )
         } else if !targets.insert(&field.target) {
-            "This target already has a mapping."
-        } else if field.source.is_empty() && field.fallback.trim().is_empty() {
-            "Choose a source or supply a constant."
-        } else if !field.source.is_empty()
-            && headers.is_some_and(|list| !list.contains(&field.source))
+            Some("This target already has a mapping.")
+        } else if duplicate_key {
+            Some("Use only one key target, either external_id or id.")
+        } else if key && field.source.trim().is_empty() {
+            Some("Choose a stable source column for the key.")
+        } else if field.source.trim().is_empty()
+            && (!field.source.is_empty() || field.fallback.trim().is_empty())
         {
-            "Source column is unavailable. Change it or remove the field."
+            Some("Choose a source or enter a constant in Fallback.")
+        } else if !field.source.is_empty()
+            && columns
+                .as_ref()
+                .is_some_and(|names| !names.contains(&field.source))
+        {
+            Some("This source column is unavailable. Choose another column or remove this field.")
+        } else if key && !field.required {
+            Some("Mark the key as required.")
+        } else if key && !field.fallback.is_empty() {
+            Some("Clear the fallback for the key.")
         } else if !TRANSFORMS.contains(&field.transform.as_str()) {
-            "Choose a supported transform."
+            Some("Choose a supported transform.")
         } else {
-            continue;
+            None
         };
-        return Some((index, reason));
+        issues.push(reason);
     }
-    None
+    issues
 }
 
 impl Editor {
@@ -133,7 +160,7 @@ impl Editor {
             headers,
             template,
             confirm_replace: false,
-            scroll_to_end: false,
+            scroll_to: None,
         }
     }
 
@@ -141,53 +168,87 @@ impl Editor {
         self.mapping = preset(self.template, self.headers.as_deref().ok());
         self.node.key = TEMPLATES[self.template].model.into();
         self.node.value.clear();
+        self.scroll_to = Some(0);
         self.confirm_replace = false;
     }
 
     fn setup(&mut self, ui: &mut Ui) {
-        let width = (ui.available_width() - 340.) / 2.;
+        let width = ui.available_width() - 2. * ui.spacing().item_spacing.x;
+        let template = (width * 0.37).clamp(350., 440.);
+        let module = ((width - template) * 0.4).floor();
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(310., 48.), Layout::top_down(Align::Min), |ui| {
+            ui.allocate_ui_with_layout(vec2(template, 48.), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_width(template);
                 caption(ui, "STARTING TEMPLATE");
                 ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("preset")
-                        .width(188.)
-                        .selected_text(TEMPLATES[self.template].label)
-                        .show_ui(ui, |ui| {
+                    picker(
+                        ui,
+                        "preset",
+                        template - 138.,
+                        RichText::new(TEMPLATES[self.template].label),
+                        |ui| {
                             for (i, t) in TEMPLATES.iter().enumerate() {
+                                let hint = if t.model.is_empty() {
+                                    "Start with a key and enter your own target."
+                                } else {
+                                    t.model
+                                };
                                 if ui
                                     .selectable_value(&mut self.template, i, t.label)
+                                    .on_hover_text(hint)
                                     .changed()
                                 {
                                     self.confirm_replace = false;
                                 }
                             }
-                        });
-                    if button(ui, "Use template", false).clicked() {
+                        },
+                    );
+                    if tool(ui, "layers", "Use template", false)
+                        .on_hover_text("Load required fields and matching optional columns.")
+                        .clicked()
+                    {
                         if self.mapping.fields.is_empty()
                             && self.mapping.module.is_empty()
                             && self.node.key.is_empty()
                         {
-                            self.load()
+                            self.load();
                         } else {
                             self.confirm_replace = true;
                         }
                     }
                 });
             });
-            for (label, value, hint) in [
-                ("TARGET MODULE", &mut self.mapping.module, "e.g. base"),
-                ("TARGET MODEL", &mut self.node.key, "e.g. res.partner"),
+            for (width, label, value, hint) in [
+                (
+                    module,
+                    "TARGET MODULE",
+                    &mut self.mapping.module,
+                    "e.g. base",
+                ),
+                (
+                    width - template - module,
+                    "TARGET MODEL",
+                    &mut self.node.key,
+                    "e.g. res.partner",
+                ),
             ] {
                 ui.allocate_ui_with_layout(vec2(width, 48.), Layout::top_down(Align::Min), |ui| {
                     caption(ui, label);
-                    ui.add_sized([width, 30.], TextEdit::singleline(value).hint_text(hint));
+                    entry(ui, width, value, hint);
                 });
             }
         });
         if self.confirm_replace {
+            ui.add_space(4.);
             ui.horizontal(|ui| {
-                ui.colored_label(GOLD, "Replace this draft with the selected template?");
+                icon(ui, "alert", GOLD);
+                ui.colored_label(
+                    GOLD,
+                    format!(
+                        "Replace this draft with the {} template?",
+                        TEMPLATES[self.template].label
+                    ),
+                );
                 if button(ui, "Replace", false).clicked() {
                     self.load()
                 }
@@ -199,23 +260,54 @@ impl Editor {
     }
 
     fn actions(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui|{
-            ui.label(RichText::new(format!("{} fields",self.mapping.fields.len())).size(17.).strong());
-            if let Ok(headers)=&self.headers {
-                ui.label(RichText::new(format!("{} source columns",headers.len())).color(BLUE));
+        ui.horizontal(|ui| {
+            icon(ui, "table", BLUE);
+            ui.label(RichText::new("Field mapping").font(chrome::heading(14.)));
+            let fields = &self.mapping.fields;
+            let required = fields.iter().filter(|f| f.required).count();
+            ui.colored_label(
+                DIM,
+                format!(
+                    "{} field{}  ·  {required} required",
+                    fields.len(),
+                    if fields.len() == 1 { "" } else { "s" }
+                ),
+            );
+            if let Ok(headers) = &self.headers {
+                ui.colored_label(
+                    BLUE,
+                    format!(
+                        "{} source column{}",
+                        headers.len(),
+                        if headers.len() == 1 { "" } else { "s" }
+                    ),
+                );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui,"+ Add field",false).clicked(){
+                if tool(ui, "plus", "Add field", false).clicked() {
+                    self.scroll_to = Some(self.mapping.fields.len());
                     self.mapping.fields.push(Field::default());
-                    self.scroll_to_end=true;
                 }
-                if let Ok(headers)=&self.headers {
-                    if button(ui,"Add unmapped",false).on_hover_text("Map unused input columns to same-name targets. Review before running.").clicked(){
-                        add_unmapped(&mut self.mapping.fields,headers);
-                        self.scroll_to_end=true;
+                if let Ok(headers) = &self.headers {
+                    if tool(ui, "layers", "Add unmapped", false)
+                        .on_hover_text(
+                            "Include unused columns by name. Review private fields before running.",
+                        )
+                        .clicked()
+                    {
+                        let start = self.mapping.fields.len();
+                        add_unmapped(&mut self.mapping.fields, headers);
+                        if start < self.mapping.fields.len() {
+                            self.scroll_to = Some(start);
+                        }
                     }
-                    if button(ui,"Auto-map",false).on_hover_text("Fill empty sources with exact matches. Use id for external_id when needed.").clicked(){
-                        auto_map(&mut self.mapping.fields,headers)
+                    if tool(ui, "wand", "Auto-map", false)
+                        .on_hover_text(
+                            "Fill empty sources by name. Use id for external_id if needed.",
+                        )
+                        .clicked()
+                    {
+                        auto_map(&mut self.mapping.fields, headers)
                     }
                 }
             });
@@ -224,143 +316,66 @@ impl Editor {
 
     fn table(&mut self, ui: &mut Ui) {
         let headers = self.headers.as_deref().ok();
-        let first = issue(&self.mapping, headers);
-        let flex = (ui.available_width() - 405.) / 3.;
-        let widths = [36., flex + 20., flex, 116., flex - 20., 70., 100.];
-        ui.horizontal(|ui| {
-            for (width, title) in widths.into_iter().zip([
-                "#",
-                "SOURCE COLUMN",
-                "TARGET FIELD",
-                "TRANSFORM",
-                "FALLBACK",
-                "REQUIRED",
-                "ACTIONS",
-            ]) {
-                cell(ui, width, |ui| caption(ui, title));
-            }
-        });
-        ui.separator();
-        let mut scroll = ScrollArea::vertical()
-            .max_height((ui.available_height() - 90.).max(90.))
-            .auto_shrink([false, false]);
+        let issues = field_issues(&self.mapping, headers);
         let count = self.mapping.fields.len();
-        if self.scroll_to_end {
-            scroll =
-                scroll.vertical_scroll_offset(count as f32 * (ROW + ui.spacing().item_spacing.y));
-            self.scroll_to_end = false;
+        let width = ui.available_width();
+        ui.spacing_mut().item_spacing.y = 0.;
+        let (header, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
+        ui.painter().rect_filled(header, 3, RAISED);
+        for (rect, title) in columns(header).into_iter().zip([
+            "#",
+            "SOURCE COLUMN",
+            "",
+            "TARGET FIELD",
+            "TRANSFORM",
+            "FALLBACK",
+            "REQUIRED",
+            "ACTIONS",
+        ]) {
+            if !title.is_empty() {
+                caption(&mut cell(ui, rect), title);
+            }
+        }
+
+        let footer = if headers.is_some() { 72. } else { 94. };
+        let height = (ui.available_height() - footer).max(ROW * 2.);
+        let mut scroll = ScrollArea::vertical()
+            .max_height(height)
+            .auto_shrink([false, false]);
+        if let Some(index) = self.scroll_to.take() {
+            scroll = scroll.vertical_scroll_offset(index as f32 * ROW);
         }
         let mut change = None;
-        scroll.show_rows(ui, ROW, count, |ui, range| {
-            for i in range {
-                let field = &mut self.mapping.fields[i];
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        let c = if first.is_some_and(|(index, _)| index == i) {
-                            GOLD
-                        } else {
-                            DIM
-                        };
-                        cell(ui, widths[0], |ui| {
-                            ui.colored_label(c, format!("{:02}", i + 1));
-                        });
-                        cell(ui, widths[1], |ui| {
-                            let width = if headers.is_some() {
-                                widths[1] - 40.
-                            } else {
-                                widths[1]
-                            };
-                            ui.add_sized(
-                                [width, 29.],
-                                TextEdit::singleline(&mut field.source).hint_text("Source column"),
-                            );
-                            if let Some(headers) = headers {
-                                ComboBox::from_id_salt("source")
-                                    .width(30.)
-                                    .selected_text("")
-                                    .show_ui(ui, |ui| {
-                                        if ui
-                                            .selectable_label(
-                                                field.source.is_empty(),
-                                                "Use constant",
-                                            )
-                                            .clicked()
-                                        {
-                                            field.source.clear();
-                                        }
-                                        for name in headers {
-                                            if ui
-                                                .selectable_label(&field.source == name, name)
-                                                .clicked()
-                                            {
-                                                field.source.clone_from(name)
-                                            }
-                                        }
-                                    });
-                            }
-                        });
-                        cell(ui, widths[2], |ui| {
-                            ui.add_sized(
-                                [widths[2], 29.],
-                                TextEdit::singleline(&mut field.target).hint_text("Technical name"),
-                            );
-                        });
-                        cell(ui, widths[3], |ui| {
-                            ComboBox::from_id_salt("transform")
-                                .width(widths[3])
-                                .selected_text(&field.transform)
-                                .truncate()
-                                .show_ui(ui, |ui| {
-                                    for transform in TRANSFORMS {
-                                        if ui
-                                            .selectable_label(
-                                                field.transform == transform,
-                                                transform,
-                                            )
-                                            .clicked()
-                                        {
-                                            field.transform = transform.into()
-                                        }
-                                    }
-                                });
-                        });
-                        cell(ui, widths[4], |ui| {
-                            let hint = if field.source.is_empty() {
-                                "Constant"
-                            } else {
-                                "If blank"
-                            };
-                            ui.add_sized(
-                                [widths[4], 29.],
-                                TextEdit::singleline(&mut field.fallback).hint_text(hint),
-                            );
-                        });
-                        cell(ui, widths[5], |ui| {
-                            ui.add_space(17.);
-                            ui.checkbox(&mut field.required, "");
-                        });
-                        cell(ui, widths[6], |ui| {
-                            for (label, hint, enabled, to) in [
-                                ("↑", "Move up", i > 0, Some(i.saturating_sub(1))),
-                                ("↓", "Move down", i + 1 < count, Some(i + 1)),
-                                ("×", "Remove field", true, None),
-                            ] {
-                                if ui
-                                    .add_enabled(
-                                        enabled,
-                                        Button::new(label).min_size(vec2(24., 24.)),
-                                    )
-                                    .on_hover_text(hint)
-                                    .clicked()
-                                {
-                                    change = Some((i, to));
-                                }
-                            }
-                        });
+        if count == 0 {
+            let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            glyph(ui, area.center() - vec2(0., 19.), 24., "map", DIM);
+            ui.painter().text(
+                area.center() + vec2(0., 13.),
+                Align2::CENTER_CENTER,
+                "Use a template or add a field to start mapping.",
+                FontId::proportional(14.),
+                DIM,
+            );
+        } else {
+            scroll.show_rows(ui, ROW, count, |ui, range| {
+                for i in range {
+                    ui.push_id(i, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+                        if let Some(action) = field_row(
+                            ui,
+                            rect,
+                            &mut self.mapping.fields[i],
+                            headers,
+                            issues[i],
+                            i,
+                            count,
+                        ) {
+                            change = Some(action);
+                        }
                     });
-                });
-            }
-        });
+                }
+            });
+        }
         if let Some((i, to)) = change {
             if let Some(j) = to {
                 self.mapping.fields.swap(i, j)
@@ -368,50 +383,78 @@ impl Editor {
                 self.mapping.fields.remove(i);
             }
         }
+        ui.spacing_mut().item_spacing.y = 3.;
+        ui.add_space(5.);
         ui.separator();
-        if !identifier(&self.mapping.module) || !self.node.key.split('.').all(identifier) {
-            ui.colored_label(
-                GOLD,
-                "Draft   ·   Enter the technical module and model names.",
-            );
-        } else if count == 0 {
-            ui.colored_label(GOLD, "Add a field to begin mapping.");
-        } else if let Some((index, reason)) = first {
-            ui.colored_label(GOLD, format!("Field {}   ·   {reason}", index + 1));
-        } else {
-            ui.colored_label(
-                MINT,
-                "Mapping configured   ·   Run Validate on the canvas to check the rows.",
-            );
-        }
+        ui.horizontal(|ui| {
+            ui.set_min_height(CONTROL);
+            if !identifier(&self.mapping.module) || !self.node.key.split('.').all(identifier) {
+                icon(ui, "alert", GOLD);
+                ui.colored_label(GOLD, "Enter the technical module and model names.");
+            } else if count == 0 {
+                icon(ui, "alert", GOLD);
+                ui.colored_label(GOLD, "No fields mapped.");
+            } else if let Some((index, reason)) = issues
+                .iter()
+                .enumerate()
+                .find_map(|(i, reason)| reason.map(|r| (i, r)))
+            {
+                icon(ui, "alert", GOLD);
+                ui.colored_label(GOLD, format!("Field {}  ·  {reason}", index + 1));
+                if button(ui, "Show field", false).clicked() {
+                    self.scroll_to = Some(index);
+                }
+            } else if !self.mapping.fields.iter().any(is_key) {
+                icon(ui, "key", GOLD);
+                ui.colored_label(
+                    GOLD,
+                    "Map a required source key to external_id or id without a fallback.",
+                );
+            } else {
+                icon(ui, "check", MINT);
+                ui.colored_label(MINT, "Mapping configured");
+                ui.colored_label(DIM, "Run Validate on the canvas to check the rows.");
+            }
+        });
         if let Err(reason) = &self.headers {
-            ui.colored_label(GOLD, format!("Manual entry   ·   {reason}"));
+            ui.add(
+                Label::new(RichText::new(format!("Manual entry  ·  {reason}")).color(GOLD))
+                    .truncate(),
+            );
         }
-        ui.label(RichText::new("Use one required source key (external_id or id) without a fallback. Leave other sources blank for constants. Fallbacks are saved in the job file.").color(DIM).size(12.));
+        ui.label(RichText::new("Leave the source blank for a constant. Fallbacks are saved in plain text in the job file.").color(DIM).size(12.));
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui) -> Option<Option<Node>> {
         let mut result = None;
-        ui.spacing_mut().item_spacing = vec2(8., 6.);
-        egui::Frame::NONE.inner_margin(22).show(ui,|ui|{
-            ui.horizontal(|ui|{
-                ui.label(RichText::new("Module mapping").size(25.).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if button(ui,"Apply mapping",true).clicked(){
-                        let mut node=self.node.clone();
-                        node.mapping=Some(self.mapping.clone());
-                        result=Some(Some(node));
+        ui.spacing_mut().item_spacing = vec2(10., 5.);
+        ui.spacing_mut().interact_size.y = CONTROL;
+        egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
+                ui.painter().rect_filled(rect, 5, MINT.gamma_multiply(0.12));
+                glyph(ui, rect.center(), 19., "map", MINT);
+                ui.label(RichText::new("Module mapping").font(chrome::heading(18.)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if tool(ui, "check", "Apply mapping", true).clicked() {
+                        let mut node = self.node.clone();
+                        node.mapping = Some(self.mapping.clone());
+                        result = Some(Some(node));
                     }
-                    if button(ui,"Cancel",false).clicked(){result=Some(None);}
+                    if button(ui, "Cancel", false).clicked() {
+                        result = Some(None);
+                    }
                 });
             });
-            ui.label(RichText::new("Choose a template or define your own model. Templates include required fields and matching optional columns.").color(DIM));
-            ui.add_space(8.);
-            frame().corner_radius(10).show(ui,|ui|self.setup(ui));
-            ui.add_space(8.);
-            frame().corner_radius(10).show(ui,|ui|{
+            ui.add_space(6.);
+            frame()
+                .corner_radius(6)
+                .inner_margin(12)
+                .show(ui, |ui| self.setup(ui));
+            ui.add_space(5.);
+            frame().corner_radius(6).inner_margin(12).show(ui, |ui| {
                 self.actions(ui);
-                ui.add_space(4.);
+                ui.add_space(5.);
                 self.table(ui);
             });
         });
@@ -419,15 +462,219 @@ impl Editor {
     }
 }
 
-fn cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        vec2(width, ROW),
-        Layout::left_to_right(Align::Center),
+fn field_row(
+    ui: &mut Ui,
+    rect: Rect,
+    field: &mut Field,
+    headers: Option<&[String]>,
+    warning: Option<&str>,
+    i: usize,
+    count: usize,
+) -> Option<(usize, Option<usize>)> {
+    let [
+        number,
+        source,
+        arrow,
+        target,
+        transform,
+        fallback,
+        required,
+        actions,
+    ] = columns(rect);
+    let key = is_key(field);
+    let hovered = ui.rect_contains_pointer(rect);
+    let fill = if hovered {
+        RAISED
+    } else if warning.is_some() {
+        GOLD.gamma_multiply(0.055)
+    } else if i.is_multiple_of(2) {
+        PANEL
+    } else {
+        SUBTLE
+    };
+    ui.painter().rect_filled(rect, 0, fill);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1., LINE));
+    ui.painter().text(
+        number.left_center(),
+        Align2::LEFT_CENTER,
+        format!("{:02}", i + 1),
+        FontId::monospace(11.),
+        DIM,
+    );
+    let (mark, tint, hint) = if let Some(reason) = warning {
+        ("alert", GOLD, reason)
+    } else if key {
+        ("key", MINT, "Required source key")
+    } else if field.source.is_empty() {
+        ("layers", LILAC, "Constant value")
+    } else {
+        ("check", DIM, "Source assigned")
+    };
+    let center = number.right_center() - vec2(8., 0.);
+    glyph(ui, center, 14., mark, tint);
+    ui.interact(number, ui.make_persistent_id("status"), Sense::hover())
+        .on_hover_text(hint);
+    let mut input = cell(ui, source);
+    let edit_width = source.width() - if headers.is_some() { 36. } else { 0. };
+    entry(&mut input, edit_width, &mut field.source, "Source column");
+    if let Some(names) = headers {
+        picker(&mut input, "source", 32., RichText::new(""), |ui| {
+            ui.set_min_width(source.width().max(170.));
+            if ui
+                .selectable_label(field.source.is_empty(), "Use constant")
+                .clicked()
+            {
+                field.source.clear();
+            }
+            ui.separator();
+            for name in names {
+                if ui.selectable_label(&field.source == name, name).clicked() {
+                    field.source.clone_from(name)
+                }
+            }
+        })
+        .on_hover_text("Choose a source column or use a constant");
+    }
+    glyph(
+        ui,
+        arrow.center(),
+        16.,
+        "arrow-right",
+        if warning.is_some() { GOLD } else { MINT },
+    );
+    entry(
+        &mut cell(ui, target),
+        target.width(),
+        &mut field.target,
+        "Technical name",
+    );
+    picker(
+        &mut cell(ui, transform),
+        "transform",
+        transform.width(),
+        RichText::new(&field.transform).monospace().color(LILAC),
         |ui| {
-            ui.set_min_size(vec2(width, ROW));
-            add(ui);
+            for transform in TRANSFORMS {
+                if ui
+                    .selectable_label(field.transform == transform, transform)
+                    .clicked()
+                {
+                    field.transform = transform.into();
+                }
+            }
         },
     );
+    let hint = if field.source.is_empty() {
+        "Constant"
+    } else {
+        "If blank"
+    };
+    entry(
+        &mut cell(ui, fallback),
+        fallback.width(),
+        &mut field.fallback,
+        hint,
+    );
+    let mut flag = cell(ui, required);
+    flag.add_space(19.);
+    flag.checkbox(&mut field.required, "")
+        .on_hover_text("Reject blank values after applying the fallback");
+    let mut buttons = cell(ui, actions);
+    buttons.spacing_mut().item_spacing.x = 2.;
+    for (name, hint, enabled, to) in [
+        ("chevron-up", "Move up", i > 0, Some(i.saturating_sub(1))),
+        ("chevron-down", "Move down", i + 1 < count, Some(i + 1)),
+        ("trash", "Remove field", true, None),
+    ] {
+        if buttons
+            .add_enabled_ui(enabled, |ui| tool(ui, name, "", false))
+            .inner
+            .on_hover_text(hint)
+            .clicked()
+        {
+            return Some((i, to));
+        }
+    }
+    None
+}
+
+fn icon(ui: &mut Ui, name: &str, tint: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+    glyph(ui, rect.center(), 16., name, tint);
+}
+
+fn picker(
+    ui: &mut Ui,
+    id: &str,
+    width: f32,
+    selected: RichText,
+    items: impl FnOnce(&mut Ui),
+) -> Response {
+    ComboBox::from_id_salt(id)
+        .width(width)
+        .selected_text(selected)
+        .truncate()
+        .icon(|ui, rect, _, open| {
+            glyph(
+                ui,
+                rect.center(),
+                13.,
+                if open { "chevron-up" } else { "chevron-down" },
+                DIM,
+            );
+        })
+        .show_ui(ui, items)
+        .response
+}
+
+fn entry(ui: &mut Ui, width: f32, value: &mut String, hint: &str) {
+    ui.add_sized(
+        [width, CONTROL],
+        TextEdit::singleline(value)
+            .font(FontId::monospace(12.5))
+            .margin(Margin::symmetric(7, 3))
+            .align(Align2::LEFT_CENTER)
+            .hint_text(hint),
+    );
+}
+
+// Use the same column edges for the fixed header and the virtualized rows.
+// Leave the right gutter free for the scrollbar, even when it fades out.
+fn columns(row: Rect) -> [Rect; 8] {
+    let transform = (row.width() * 0.12).round().clamp(114., 160.);
+    let fixed = 48. + 16. + transform + 74. + 88.;
+    let flex = row.width() - fixed - 10. - 18. - 7. * 8.;
+    let source = (flex * 0.39).round();
+    let target = (flex * 0.34).round();
+    let mut x = row.left() + 10.;
+    [
+        48.,
+        source,
+        16.,
+        target,
+        transform,
+        flex - source - target,
+        74.,
+        88.,
+    ]
+    .map(|width| {
+        let rect = Rect::from_min_size(pos2(x, row.top()), vec2(width, row.height()));
+        x += width + 8.;
+        rect
+    })
+}
+
+fn cell(ui: &mut Ui, rect: Rect) -> Ui {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.spacing_mut().item_spacing = vec2(4., 2.);
+    child.spacing_mut().button_padding.x = 5.;
+    child.spacing_mut().interact_size.x = 20.;
+    child
 }
 
 #[cfg(test)]
@@ -449,7 +696,7 @@ mod tests {
         assert!(mapping.fields[1].source.is_empty());
         assert!(mapping.fields[1].required);
         assert_eq!(mapping.fields[2].target, "email");
-        assert_eq!(issue(&mapping, Some(&columns)).unwrap().0, 1);
+        assert!(field_issues(&mapping, Some(&columns))[1].is_some());
         assert_eq!(preset(0, None).fields.len(), TEMPLATES[0].fields.len());
     }
 
@@ -488,8 +735,89 @@ mod tests {
         add_unmapped(&mut draft.fields, &columns);
         add_unmapped(&mut draft.fields, &columns);
         assert_eq!(draft.fields.len(), 3);
-        assert!(issue(&draft, Some(&columns)).is_none());
+        assert!(
+            field_issues(&draft, Some(&columns))
+                .iter()
+                .all(Option::is_none)
+        );
         draft.fields[2].target = "x_ref".into();
-        assert_eq!(issue(&draft, Some(&columns)).unwrap().0, 2);
+        assert_eq!(
+            field_issues(&draft, Some(&columns))[2],
+            Some("This target already has a mapping.")
+        );
+    }
+
+    #[test]
+    fn key_requires_one_source_without_a_fallback() {
+        let mut draft = preset(TEMPLATES.len() - 1, None);
+        draft.fields[0].source = "ref".into();
+        assert_eq!(field_issues(&draft, None), [None]);
+        draft.fields[0].required = false;
+        assert_eq!(
+            field_issues(&draft, None)[0],
+            Some("Mark the key as required.")
+        );
+        draft.fields[0].required = true;
+        draft.fields[0].fallback = "constant".into();
+        assert_eq!(
+            field_issues(&draft, None)[0],
+            Some("Clear the fallback for the key.")
+        );
+        draft.fields[0].source.clear();
+        assert_eq!(
+            field_issues(&draft, None)[0],
+            Some("Choose a stable source column for the key.")
+        );
+        draft.fields[0].source = "ref".into();
+        draft.fields[0].fallback.clear();
+        let mut other = draft.fields[0].clone();
+        other.target = "id".into();
+        draft.fields.push(other);
+        assert_eq!(
+            field_issues(&draft, None),
+            [
+                None,
+                Some("Use only one key target, either external_id or id.")
+            ]
+        );
+    }
+
+    #[test]
+    fn highlights_each_problem_and_accepts_non_key_constants() {
+        let columns = headers(&["ref"]);
+        let mut draft = preset(0, Some(&columns));
+        draft.fields[0].source = "missing".into();
+        let issues = field_issues(&draft, Some(&columns));
+        assert!(issues[0].is_some() && issues[1].is_some());
+        draft.fields[0].source = "ref".into();
+        draft.fields[1].fallback = "Example".into();
+        assert_eq!(
+            field_issues(&draft, Some(&columns)),
+            vec![None; draft.fields.len()]
+        );
+        draft.fields[1].source = "  ".into();
+        assert!(field_issues(&draft, None)[1].is_some());
+    }
+
+    #[test]
+    fn fixed_header_tracks_rows_and_leaves_room_for_controls() {
+        for width in [1040., 1360., 1920.] {
+            let row = Rect::from_min_size(pos2(29., 220.), vec2(width - 58., ROW));
+            let cells = columns(row);
+            let header = columns(Rect::from_min_size(pos2(29., 188.), vec2(width - 58., 32.)));
+            for (title, value) in header.iter().zip(cells) {
+                assert_eq!(title.x_range(), value.x_range());
+            }
+            assert!(
+                cells
+                    .windows(2)
+                    .all(|pair| pair[0].right() < pair[1].left())
+            );
+            assert!(cells[1].width() >= 170.);
+            assert!(cells[3].width() >= 150.);
+            assert!(cells[5].width() >= 120.);
+            assert!(cells[7].width() >= 3. * CONTROL + 4.);
+            assert!(cells[7].right() <= row.right() - 16.);
+        }
     }
 }

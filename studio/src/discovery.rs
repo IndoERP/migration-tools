@@ -328,10 +328,195 @@ pub(super) struct Discovery {
     pending: Option<Request>,
 }
 
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    frame().corner_radius(10).show(ui, |ui| {
-        ui.vertical(add);
+fn icon(ui: &mut Ui, name: &str, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(17., 17.), Sense::hover());
+    glyph(ui, rect.center(), 16., name, color);
+}
+
+fn choice(ui: &mut Ui, name: &str, title: &str, detail: Option<&str>, active: bool) -> bool {
+    let h = if detail.is_some() { 62. } else { 30. };
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), active, title));
+    let accent = if active { MINT } else { DIM };
+    let hover = response.hovered() || response.has_focus();
+    if active || hover {
+        ui.painter().rect(
+            r,
+            5.,
+            if active {
+                MINT.gamma_multiply(0.11)
+            } else {
+                RAISED
+            },
+            Stroke::new(
+                1.,
+                if active {
+                    MINT.gamma_multiply(0.48)
+                } else {
+                    LINE
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    let left = r.left_center();
+    let full = detail.is_some();
+    glyph(
+        ui,
+        left + vec2(if full { 24. } else { 16. }, 0.),
+        if full { 20. } else { 14. },
+        name,
+        accent,
+    );
+    let start = left + vec2(if full { 46. } else { 31. }, 0.);
+    let mut clip = r;
+    clip.max.x -= 28.;
+    let painter = ui.painter().with_clip_rect(clip);
+    let title_rect = painter.text(
+        start - vec2(0., if full { 9. } else { 0. }),
+        Align2::LEFT_CENTER,
+        title,
+        if full {
+            chrome::heading(15.)
+        } else {
+            FontId::monospace(12.5)
+        },
+        if active { MINT } else { TEXT },
+    );
+    if let Some(detail) = detail {
+        painter.text(
+            start + vec2(0., 10.),
+            Align2::LEFT_CENTER,
+            detail,
+            FontId::proportional(12.),
+            DIM,
+        );
+    }
+    if active || hover {
+        glyph(
+            ui,
+            r.right_center() - vec2(16., 0.),
+            14.,
+            if active && full {
+                "check"
+            } else {
+                "chevron-right"
+            },
+            accent,
+        );
+    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let clicked = response.clicked();
+    if title_rect.right() > clip.right() {
+        response.on_hover_text(title);
+    }
+    clicked
+}
+
+fn search(ui: &mut Ui, value: &mut String, hint: &str) {
+    let response = ui.add_sized(
+        [ui.available_width(), 31.],
+        TextEdit::singleline(value)
+            .align(Align2::LEFT_CENTER)
+            .margin(Margin {
+                left: 30,
+                right: 8,
+                top: 5,
+                bottom: 5,
+            })
+            .hint_text(hint),
+    );
+    glyph(
+        ui,
+        response.rect.left_center() + vec2(15., 0.),
+        14.,
+        "search",
+        DIM,
+    );
+}
+
+fn notice(ui: &mut Ui, message: &str, tint: Color32) {
+    ui.horizontal_top(|ui| {
+        icon(ui, "alert", tint);
+        ui.add(Label::new(RichText::new(message).color(tint)).wrap());
     });
+}
+
+fn warnings<'a>(
+    inventory: &'a Metadata,
+    details: Option<&'a Metadata>,
+) -> impl Iterator<Item = &'a str> {
+    let mut seen = BTreeSet::new();
+    inventory
+        .warnings
+        .iter()
+        .chain(details.into_iter().flat_map(|d| &d.warnings))
+        .map(String::as_str)
+        .filter(move |text| seen.insert(*text))
+}
+
+fn field_row(ui: &mut Ui, width: f32, field: Option<(&FieldInfo, &str, Color32)>) {
+    let (row, resp) = ui.allocate_exact_size(vec2(width, 29.), Sense::hover());
+    let cells = if let Some((f, advice, tint)) = field {
+        if resp.hovered() {
+            ui.painter().rect_filled(row, 2., RAISED);
+        }
+        [
+            (f.name.as_str(), TEXT),
+            (f.kind.as_str(), BLUE),
+            if f.required {
+                ("Yes", GOLD)
+            } else {
+                ("No", DIM)
+            },
+            (
+                if f.relation.is_empty() {
+                    "—"
+                } else {
+                    f.relation.as_str()
+                },
+                DIM,
+            ),
+            (advice, tint),
+        ]
+    } else {
+        ui.painter().rect_filled(row, 3., SUBTLE);
+        [
+            ("FIELD", DIM),
+            ("TYPE", DIM),
+            ("REQUIRED", DIM),
+            ("RELATION", DIM),
+            ("MAPPING", DIM),
+        ]
+    };
+    let mut x = row.left() + 8.;
+    let flexible = width - 220.;
+    for (index, ((text, tint), size)) in cells
+        .into_iter()
+        .zip([flexible * 0.43, flexible * 0.25, 88., flexible * 0.32, 124.])
+        .enumerate()
+    {
+        let rect = Rect::from_min_size(pos2(x, row.top()), vec2(size - 7., row.height()));
+        let mut cell = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let text = RichText::new(text).color(tint);
+        let label = if field.is_none() {
+            text.font(chrome::heading(10.5)).extra_letter_spacing(0.5)
+        } else if index == 0 {
+            text.monospace().size(12.5)
+        } else {
+            text.size(12.5)
+        };
+        cell.add(Label::new(label).truncate());
+        x += size;
+    }
+    ui.painter().line_segment(
+        [row.left_bottom(), row.right_bottom()],
+        Stroke::new(1., LINE.gamma_multiply(0.58)),
+    );
 }
 
 impl Discovery {
@@ -362,22 +547,64 @@ impl Discovery {
         self.error.clear();
     }
 
+    fn validation_error(&self) -> Option<&'static str> {
+        let address = self.address.trim();
+        match self.kind {
+            "backup" => {
+                return address
+                    .is_empty()
+                    .then_some("Choose a local backup file or enter its path.");
+            }
+            "postgres" if address.is_empty() => {
+                return Some("Enter a PostgreSQL host or Unix socket directory.");
+            }
+            "postgres"
+                if !self.port.parse::<u16>().is_ok_and(|port| port > 0)
+                    || !self.port.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                return Some("Enter a PostgreSQL port from 1 to 65535.");
+            }
+            "rpc" if address.is_empty() => return Some("Enter the Odoo service URL."),
+            _ => {}
+        }
+        if self.database.trim().is_empty() {
+            Some("Enter the source database name.")
+        } else if self.user.trim().is_empty() {
+            Some(if self.kind == "rpc" {
+                "Enter your Odoo login."
+            } else {
+                "Enter the PostgreSQL user."
+            })
+        } else if self.secret.is_empty() {
+            Some(if self.kind == "rpc" {
+                "Enter an API key or password."
+            } else {
+                "Enter the PostgreSQL password."
+            })
+        } else {
+            None
+        }
+    }
+
     fn submit(&mut self) {
         if self.pending.is_some() {
             return;
         }
-        if self.address.trim().is_empty()
-            || (self.kind != "backup"
-                && (self.database.trim().is_empty() || self.user.trim().is_empty()))
-            || (self.kind == "postgres" && !self.port.parse::<u16>().is_ok_and(|p| p > 0))
-        {
-            self.error = "Enter the source details and a valid port for PostgreSQL.".into();
+        if let Some(error) = self.validation_error() {
+            self.error = error.into();
             return;
         }
-        let request=json!({
-            "kind":self.kind,"address":self.address.trim(),"port":self.port,
-            "database":self.database.trim(),"user":self.user.trim(),"secret":self.secret,"model":self.selected
-        }).to_string().into_bytes();
+        let request = json!({
+            "kind": self.kind,
+            "address": self.address.trim(),
+            "port": self.port,
+            "database": self.database.trim(),
+            "user": self.user.trim(),
+            "secret": self.secret,
+            "model": self.selected
+        })
+        .to_string()
+        .into_bytes();
         self.error.clear();
         let stop = Arc::new(AtomicBool::new(false));
         let token = stop.clone();
@@ -412,81 +639,163 @@ impl Discovery {
     }
 
     fn connection(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            for (kind, label) in [
-                ("postgres", "PostgreSQL"),
-                ("rpc", "Odoo RPC"),
-                ("backup", "Local backup"),
-            ] {
-                if button(ui, label, self.kind == kind).clicked() && self.kind != kind {
-                    self.set_kind(kind);
+        ui.horizontal_top(|ui| {
+            let sidebar = (ui.available_width() * 0.30).clamp(265., 320.);
+            ui.spacing_mut().item_spacing.x = 22.;
+            ui.vertical(|ui| {
+                ui.set_width(sidebar);
+                ui.spacing_mut().item_spacing.x = 8.;
+                caption(ui, "SOURCE TYPE");
+                ui.add_space(4.);
+                for (kind, symbol, name, detail) in [
+                    ("postgres", "database", "PostgreSQL", "Direct database access"),
+                    ("rpc", "cloud", "Odoo RPC", "Connect via JSON-RPC"),
+                    ("backup", "archive", "Local backup", "Inspect a dump offline"),
+                ] {
+                    if choice(ui, symbol, name, Some(detail), self.kind == kind) && self.kind != kind {
+                        self.set_kind(kind);
+                    }
                 }
-            }
+                ui.add_space(14.);
+                ui.separator();
+                ui.add_space(10.);
+                ui.horizontal(|ui| {
+                    icon(ui, "shield", MINT);
+                    ui.label(RichText::new("Read-only access").strong());
+                });
+                ui.colored_label(DIM, "Studio reads the model registry and field definitions. No records are imported.");
+                ui.add_space(12.);
+                ui.horizontal(|ui| {
+                    icon(ui, "map", BLUE);
+                    ui.label(RichText::new("CSV mapping draft").strong());
+                });
+                ui.colored_label(DIM, "Inspect a model, then review suggested columns for a separate CSV extract.");
+            });
+            frame().inner_margin(22).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = vec2(12., 6.);
+                    ui.push_id(self.kind, |ui| self.form(ui));
+                });
+            });
         });
-        ui.add_space(14.);
-        let (label, hint, note) = match self.kind {
+    }
+
+    fn form(&mut self, ui: &mut Ui) {
+        let (title, note, address_label, hint) = match self.kind {
             "rpc" => (
-                "SERVER URL",
+                "Odoo RPC connection",
+                "Use a read-only account and HTTPS. HTTP is available on loopback addresses only.",
+                "SERVICE URL",
                 "https://erp.example.invalid",
-                "Use HTTPS or a loopback URL and a read-only account.",
             ),
             "backup" => (
+                "Local backup",
+                "Studio reads the registry from the dump without executing SQL or opening the filestore.",
                 "BACKUP FILE",
-                "Choose a local backup",
-                "Supports Odoo ZIP, plain SQL and PostgreSQL custom dumps. Custom dumps require pg_restore.",
+                "Enter a path or choose a file",
             ),
             _ => (
-                "DATABASE HOST",
+                "PostgreSQL connection",
+                "Use a read-only account with access to the source registry and database schema.",
+                "HOST OR SOCKET DIRECTORY",
                 "127.0.0.1",
-                "Use a read-only account with access to the source metadata.",
             ),
         };
-        caption(ui, label);
+        ui.label(RichText::new(title).font(chrome::heading(19.)));
+        ui.colored_label(DIM, note);
+        ui.add_space(6.);
+        ui.separator();
+        ui.add_space(6.);
         let mut changed = false;
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - if self.kind == "rpc" { 0. } else { 124. };
-            changed |= ui
-                .add_sized(
-                    [width, 32.],
-                    TextEdit::singleline(&mut self.address)
-                        .hint_text(hint)
-                        .char_limit(4096),
-                )
-                .changed();
-            if self.kind == "backup"
-                && button(ui, "Choose file", false).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Backups", &["zip", "sql", "backup", "dump"])
-                    .pick_file()
-                && let Some(path) = path.to_str()
-            {
-                self.address = path.into();
-                changed = true;
-            }
-            if self.kind == "postgres" {
-                changed |= ui
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width()
+                - match self.kind {
+                    "postgres" => 116.,
+                    "backup" => 150.,
+                    _ => 0.,
+                };
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                caption(ui, address_label);
+                changed = ui
                     .add_sized(
-                        [110., 32.],
-                        TextEdit::singleline(&mut self.port)
-                            .hint_text("Port")
-                            .char_limit(5),
+                        [width, 33.],
+                        TextEdit::singleline(&mut self.address)
+                            .align(Align2::LEFT_CENTER)
+                            .hint_text(hint)
+                            .char_limit(4096),
                     )
                     .changed();
+            });
+            if self.kind == "postgres" {
+                ui.vertical(|ui| {
+                    ui.set_width(104.);
+                    caption(ui, "PORT");
+                    changed |= ui
+                        .add_sized(
+                            [104., 33.],
+                            TextEdit::singleline(&mut self.port)
+                                .align(Align2::LEFT_CENTER)
+                                .hint_text("5432")
+                                .char_limit(5),
+                        )
+                        .changed();
+                });
+            } else if self.kind == "backup" {
+                ui.vertical(|ui| {
+                    caption(ui, " ");
+                    if tool(ui, "folder", "Choose file", false).clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Backups", &["zip", "sql", "backup", "dump"])
+                            .pick_file()
+                        && let Some(path) = path.to_str()
+                    {
+                        self.address = path.into();
+                        changed = true;
+                    }
+                });
             }
         });
-        ui.colored_label(DIM, note);
-        if self.kind != "backup" {
-            ui.add_space(8.);
+        ui.add_space(8.);
+        if self.kind == "backup" {
+            caption(ui, "SUPPORTED FORMATS");
+            for (format, note) in [
+                ("Odoo ZIP", "Include a single dump.sql at the archive root."),
+                (
+                    "Plain SQL",
+                    "Use standard COPY blocks in the public schema.",
+                ),
+                (
+                    "Custom dump",
+                    "Install a compatible pg_restore on your PATH.",
+                ),
+            ] {
+                ui.horizontal(|ui| {
+                    icon(ui, "file", BLUE);
+                    ui.label(RichText::new(format).strong());
+                    ui.add(Label::new(RichText::new(note).color(DIM)).wrap());
+                });
+            }
+        } else {
+            let rpc = self.kind == "rpc";
             ui.columns(2, |columns| {
-                for (col, (label, value)) in columns
-                    .iter_mut()
-                    .zip([("DATABASE", &mut self.database), ("USER", &mut self.user)])
-                {
+                for (col, (label, value, hint)) in columns.iter_mut().zip([
+                    ("DATABASE", &mut self.database, "Database name"),
+                    (
+                        if rpc { "LOGIN" } else { "USER" },
+                        &mut self.user,
+                        if rpc { "Odoo login" } else { "Read-only user" },
+                    ),
+                ]) {
                     caption(col, label);
                     changed |= col
                         .add_sized(
-                            [col.available_width(), 32.],
-                            TextEdit::singleline(value).char_limit(256),
+                            [col.available_width(), 33.],
+                            TextEdit::singleline(value)
+                                .align(Align2::LEFT_CENTER)
+                                .hint_text(hint)
+                                .char_limit(256),
                         )
                         .changed();
                 }
@@ -495,10 +804,18 @@ impl Discovery {
                 self.secret.clear();
             }
             ui.add_space(8.);
-            caption(ui, "PASSWORD OR API KEY");
+            caption(
+                ui,
+                if rpc {
+                    "API KEY OR PASSWORD"
+                } else {
+                    "PASSWORD"
+                },
+            );
             let response = ui.add_sized(
-                [ui.available_width(), 32.],
+                [ui.available_width(), 33.],
                 TextEdit::singleline(&mut self.secret)
+                    .align(Align2::LEFT_CENTER)
                     .password(true)
                     .char_limit(2048),
             );
@@ -506,16 +823,25 @@ impl Discovery {
                 state.clear_undoer();
                 TextEdit::store_state(ui.ctx(), response.id, state);
             }
-            ui.colored_label(
-                DIM,
-                "Credentials stay in this session and are never stored in the job.",
-            );
+            changed |= response.changed();
+            ui.horizontal(|ui| {
+                icon(ui, "key", DIM);
+                ui.colored_label(
+                    DIM,
+                    "Credentials stay in this session and are excluded from saved jobs.",
+                );
+            });
         }
         if changed {
             self.error.clear();
         }
-        ui.add_space(14.);
-        if button(ui, "Discover source", true).clicked() {
+        ui.add_space(10.);
+        ui.separator();
+        ui.add_space(6.);
+        if !self.error.is_empty() {
+            notice(ui, &self.error, DANGER);
+        }
+        if tool(ui, "search", "Discover source", true).clicked() {
             self.submit()
         }
     }
@@ -526,110 +852,112 @@ impl Discovery {
         let mut inspect = false;
         let mut draft = None;
         ui.horizontal(|ui| {
-            ui.colored_label(MINT, format!("{} models", inventory.models.len()));
+            let (icon_name, title) = match self.kind {
+                "backup" => ("archive", "Local backup"),
+                "rpc" => ("cloud", "Odoo RPC"),
+                _ => ("database", "PostgreSQL"),
+            };
+            icon(ui, icon_name, MINT);
+            ui.label(RichText::new(title).strong());
+            ui.separator();
             ui.colored_label(
-                BLUE,
-                format!("{} installed modules", inventory.modules.len()),
+                DIM,
+                format!(
+                    "{} models   ·   {} installed modules",
+                    num(inventory.models.len() as u64),
+                    num(inventory.modules.len() as u64)
+                ),
             );
-            if button(ui, "Change source", false).clicked() {
-                pick = Some(String::new())
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if tool(ui, "settings", "Change source", false).clicked() {
+                    pick = Some(String::new());
+                }
+            });
         });
-        if let Some(warning) = inventory.warnings.first() {
-            ui.colored_label(GOLD, warning);
+        for warning in warnings(inventory, self.details.as_ref()) {
+            notice(ui, warning, GOLD);
         }
-        let height = (ui.available_height() - 62.).max(260.);
-        ui.horizontal_top(|ui|{
-            card(ui,|ui|{
-                ui.set_width(245.);
-                caption(ui,"SOURCE MODELS");
-                ui.add_sized([245.,30.],TextEdit::singleline(&mut self.filter).hint_text("Search by model"));
-                let query=self.filter.to_ascii_lowercase();
-                let rows:Vec<_>=inventory.models.iter().filter(|m|m.to_ascii_lowercase().contains(&query)).collect();
-                ScrollArea::vertical().id_salt("models").max_height(height-74.).auto_shrink([false,false]).show_rows(ui,26.,rows.len(),|ui,range|{
-                    for i in range{
-                        let model=rows[i];
-                        if ui.add_sized([245.,26.],Button::selectable(model==&self.selected,model.as_str()).truncate()).on_hover_text(model).clicked() && model!=&self.selected {
-                            pick=Some(model.clone());
-                        }
+        if !self.error.is_empty() {
+            notice(ui, &self.error, DANGER);
+        }
+        ui.add_space(5.);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.;
+            let sidebar = (ui.available_width()*0.26).clamp(242., 330.);
+            frame().inner_margin(12).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(sidebar);
+                    caption(ui, "SOURCE MODELS");
+                    search(ui, &mut self.filter, "Search models");
+                    let query = self.filter.trim().to_ascii_lowercase();
+                    let rows: Vec<_> = inventory.models.iter()
+                        .filter(|m| query.is_empty() || m.to_ascii_lowercase().contains(&query)).collect();
+                    if rows.is_empty() {
+                        ui.colored_label(DIM, "No matching models.");
                     }
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ScrollArea::vertical().id_salt("models").auto_shrink([false,false])
+                        .show_rows(ui,30.,rows.len(),|ui,range|{
+                            for i in range {
+                                let model = rows[i];
+                                if choice(ui, "table", model, None, model == &self.selected) && model != &self.selected {
+                                    pick = Some(model.clone());
+                                }
+                            }
+                        });
                 });
             });
-            card(ui,|ui|{
-                ui.set_min_width(ui.available_width());
-                if self.selected.is_empty(){
-                    ui.label(RichText::new("Select a model to inspect its fields").strong().size(20.));
-                    ui.colored_label(DIM,"Read field metadata on demand. No records are loaded into the editor.");
-                    ui.add_space(14.);
+            frame().inner_margin(16).show(ui,|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = vec2(9.,6.);
+                    if self.selected.is_empty() {
+                        ui.label(RichText::new("Select a source model").font(chrome::heading(18.)));
+                        ui.colored_label(DIM, "Choose a model on the left to inspect its fields and prepare a CSV mapping.");
+                    } else {
+                        ui.add(Label::new(RichText::new(&self.selected).monospace().size(18.).color(MINT)).truncate());
+                    }
+                    if let Some(metadata) = &self.details {
+                        draft = fields_panel(ui, &self.selected, metadata, &inventory.modules, &mut self.module, &mut self.field_filter);
+                        return;
+                    }
+                    if !self.selected.is_empty() {
+                        ui.colored_label(DIM, "Read field types, required columns and links to other models.");
+                        ui.add_space(4.);
+                        inspect = tool(ui, "search", "Inspect fields", true).clicked();
+                    }
+                    ui.add_space(8.);
+                    ui.separator();
+                    ui.add_space(4.);
                     caption(ui,"INSTALLED MODULES");
-                    ScrollArea::vertical().id_salt("addons").max_height(height-100.).show(ui,|ui|{
-                        ui.horizontal_wrapped(|ui|{
-                            for module in &inventory.modules{ui.colored_label(BLUE,module);}
-                        });
-                    });
-                    return;
-                }
-                ui.label(RichText::new(&self.selected).size(20.).strong().color(MINT));
-                let Some(metadata)=&self.details else {
-                    ui.add_space(10.);
-                    ui.colored_label(DIM,"Inspect types, required fields and relation dependencies before preparing a CSV job.");
-                    ui.add_space(12.);
-                    inspect=button(ui,"Inspect fields",true).clicked();
-                    return;
-                };
-                let fields=suggested_fields(&self.selected,&metadata.fields);
-                let dependencies:BTreeSet<_>=metadata.fields.iter().map(|f|f.relation.as_str()).filter(|s|!s.is_empty()).collect();
-                let required=metadata.fields.iter().filter(|f|f.required).count();
-                let company=metadata.fields.iter().any(|f|matches!(f.name.as_str(),"company"|"company_id"|"company_ids"));
-                let identity=fields.iter().find(|f|f.target=="external_id").map_or("Missing",|f|f.source.as_str());
-                ui.label(format!("{} fields   ·   {required} required   ·   {} dependencies   ·   ID: {identity}   ·   Company: {}",metadata.fields.len(),dependencies.len(),if company{"review"}else{"absent"}))
-                    .on_hover_text(dependencies.into_iter().collect::<Vec<_>>().join(", "));
-                ui.horizontal(|ui|{
-                    caption(ui,"TARGET MODULE");
-                    ui.add_sized([178.,30.],TextEdit::singleline(&mut self.module).hint_text("Technical name"));
-                    ComboBox::from_id_salt("modules").width(161.).selected_text("Source modules").show_ui(ui,|ui|{
-                        for module in &inventory.modules {
-                            if ui.selectable_label(&self.module==module,module).clicked(){self.module.clone_from(module);}
-                        }
-                    });
-                });
-                ui.add_sized([ui.available_width(),30.], TextEdit::singleline(&mut self.field_filter).hint_text("Search fields or related models"));
-                let query=self.field_filter.to_ascii_lowercase();
-                let rows:Vec<_>=metadata.fields.iter().filter(|f| f.name.to_ascii_lowercase().contains(&query)||f.relation.to_ascii_lowercase().contains(&query)).collect();
-                let included:BTreeSet<_>=fields.iter().map(|f|f.source.as_str()).collect();
-                ScrollArea::vertical().id_salt("fields").max_height((height-245.).max(82.)).auto_shrink([false,false]).show_rows(ui,24.,rows.len(),|ui,range|{
-                    for i in range{
-                        let f=rows[i];
-                        let (tip,tint)=match recommend(f) {
-                            Advice::Skip(why)=>(why,GOLD),
-                            Advice::Include(_) if !included.contains(f.name.as_str())=>("Review",DIM),
-                            Advice::Include(rule)=>(rule,MINT),
-                        };
-                        ui.horizontal(|ui|{
-                            let width=ui.available_width();
-                            let label=format!("{}{}",f.name,if f.required{" *"}else{""});
-                            for (fraction,value,color) in [(0.34,label.as_str(),TEXT),(0.18,&f.kind,BLUE),(0.24,&f.relation,DIM),(0.18,tip,tint)]{
-                                ui.add_sized([width*fraction,24.],Label::new(RichText::new(value).color(color)).truncate()).on_hover_text(value);
+                    if inventory.modules.is_empty() {
+                        ui.colored_label(DIM, "No modules listed.");
+                    } else {
+                        let columns = (ui.available_width()/215.).floor().max(1.) as usize;
+                        ScrollArea::vertical().id_salt("addons").show_rows(ui,24.,inventory.modules.len().div_ceil(columns),|ui,range|{
+                            for i in range {
+                                ui.columns(columns, |cols| {
+                                    for (col, module) in cols.iter_mut().zip(&inventory.modules[i * columns..]) {
+                                        col.horizontal(|ui| {
+                                            icon(ui, "layers", BLUE);
+                                            ui.add(Label::new(RichText::new(module).monospace().size(12.5)).truncate());
+                                        });
+                                    }
+                                });
                             }
                         });
                     }
                 });
-                if let Some(warning)=metadata.warnings.first(){ui.colored_label(GOLD,warning);}
-                ui.colored_label(DIM,"Review technical names and keys. Relations, company scope and sensitive fields need separate handling.");
-                if !fields.is_empty() && button(ui,&format!("Review mapping  ·  {} fields",fields.len()),true).clicked(){
-                    draft=Some(Node{id:2,x:214.,y:0.,kind:"module".into(),key:self.selected.clone(),value:String::new(),mapping:Some(Mapping{module:self.module.clone(),fields})});
-                }else if fields.is_empty(){ui.colored_label(GOLD,"No supported scalar fields to suggest.");}
             });
         });
         if let Some(model) = pick {
             if model.is_empty() {
-                let kind = self.kind;
-                self.set_kind(kind);
+                self.set_kind(self.kind);
             } else {
-                self.select(model)
+                self.select(model);
             }
         } else if inspect {
-            self.submit()
+            self.submit();
         }
         draft
     }
@@ -637,37 +965,261 @@ impl Discovery {
     pub(super) fn show(&mut self, ui: &mut Ui) -> Option<Option<Node>> {
         self.poll(ui.ctx());
         let mut result = None;
-        egui::Frame::NONE.inner_margin(24).show(ui,|ui|{
-            ui.horizontal(|ui|{
-                ui.label(RichText::new("Connect source").size(26.).strong());
-                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if button(ui,"Back to canvas",false).clicked(){result=Some(None)}
-                });
-            });
-            ui.colored_label(DIM,"Inspect metadata only. Prepare a local CSV mapping draft for review. No target connection or data import.");
-            ui.add_space(10.);
-            if let Some(task)=&self.pending {
-                ui.horizontal(|ui|{
-                    ui.spinner();
-                    ui.colored_label(MINT,"Reading source metadata…");
-                    if button(ui,"Cancel request",false).clicked(){task.stop.store(true,Ordering::Release);}
-                });
-            }else if self.inventory.is_some(){
-                if let Some(node)=self.inventory(ui){result=Some(Some(node))}
-            }else{
-                ui.add_space(18.);
-                ui.horizontal(|ui|{
-                    ui.add_space(((ui.available_width()-746.)/2.).max(0.));
-                    card(ui,|ui|{
-                        ui.set_width(690.);
-                        self.connection(ui);
+        let inventory = self.inventory.is_some();
+        frame()
+            .inner_margin(Margin::symmetric(18, 11))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if tool(ui, "arrow-left", "Back to canvas", false).clicked() {
+                        result = Some(None);
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(if inventory {
+                            "Source explorer"
+                        } else {
+                            "Connect source"
+                        })
+                        .font(chrome::heading(18.)),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let stage = if self.details.is_some() {
+                            2
+                        } else if inventory {
+                            1
+                        } else {
+                            0
+                        };
+                        for (i, label) in ["Connection", "Models", "Fields", "Mapping"]
+                            .iter()
+                            .enumerate()
+                            .rev()
+                        {
+                            let color = if i <= stage { MINT } else { DIM };
+                            ui.label(RichText::new(*label).size(12.).color(if stage == i {
+                                TEXT
+                            } else {
+                                DIM
+                            }));
+                            let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
+                            ui.painter().circle_stroke(
+                                r.center(),
+                                9.,
+                                Stroke::new(1., if i <= stage { MINT } else { LINE }),
+                            );
+                            if i < stage {
+                                glyph(ui, r.center(), 12., "check", MINT);
+                            } else {
+                                ui.painter().text(
+                                    r.center(),
+                                    Align2::CENTER_CENTER,
+                                    i + 1,
+                                    FontId::proportional(11.),
+                                    color,
+                                );
+                            }
+                            if i > 0 {
+                                icon(ui, "chevron-right", DIM);
+                            }
+                        }
                     });
                 });
-            }
-            if !self.error.is_empty(){ui.colored_label(GOLD,&self.error);}
-        });
+            });
+        ScrollArea::vertical()
+            .id_salt(("source", inventory))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let x = if inventory {
+                    18.
+                } else {
+                    ((ui.available_width() - 1080.) * 0.5).clamp(24., 126.)
+                };
+                let y = if inventory {
+                    12.
+                } else {
+                    ((ui.available_height() - 465.) * 0.35).clamp(18., 84.)
+                };
+                egui::Frame::NONE
+                    .inner_margin(Margin::symmetric(x as i8, y as i8))
+                    .show(ui, |ui| {
+                        if let Some(task) = &self.pending {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.colored_label(
+                                    MINT,
+                                    if self.selected.is_empty() {
+                                        "Reading models and modules…"
+                                    } else {
+                                        "Reading field metadata…"
+                                    },
+                                );
+                                if button(ui, "Cancel request", false).clicked() {
+                                    task.stop.store(true, Ordering::Release);
+                                }
+                            });
+                        }
+                        ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                            if inventory {
+                                if let Some(node) = self.inventory(ui) {
+                                    result = Some(Some(node));
+                                }
+                            } else {
+                                self.connection(ui);
+                            }
+                        });
+                    });
+            });
         result
     }
+}
+
+fn fields_panel(
+    ui: &mut Ui,
+    selected: &str,
+    metadata: &Metadata,
+    modules: &[String],
+    module: &mut String,
+    field_filter: &mut String,
+) -> Option<Node> {
+    let fields = suggested_fields(selected, &metadata.fields);
+    let dependencies: BTreeSet<_> = metadata
+        .fields
+        .iter()
+        .map(|f| f.relation.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let required = metadata.fields.iter().filter(|f| f.required).count();
+    let company = metadata
+        .fields
+        .iter()
+        .any(|f| matches!(f.name.as_str(), "company" | "company_id" | "company_ids"));
+    let identity = fields
+        .iter()
+        .find(|f| f.target == "external_id")
+        .map(|f| f.source.as_str());
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(
+            DIM,
+            format!(
+                "{} fields   ·   {required} required   ·   {} dependencies",
+                metadata.fields.len(),
+                dependencies.len()
+            ),
+        )
+        .on_hover_text(dependencies.into_iter().collect::<Vec<_>>().join(", "));
+        ui.separator();
+        ui.colored_label(
+            if identity.is_some() { MINT } else { GOLD },
+            format!("ID: {}", identity.unwrap_or("Missing")),
+        );
+        ui.separator();
+        ui.colored_label(
+            if company { GOLD } else { DIM },
+            if company {
+                "Company: review"
+            } else {
+                "Company: absent"
+            },
+        );
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        caption(ui, "TARGET MODULE");
+        ui.add_sized(
+            [210., 30.],
+            TextEdit::singleline(module)
+                .align(Align2::LEFT_CENTER)
+                .hint_text("Technical name"),
+        );
+        if !modules.is_empty() {
+            ComboBox::from_id_salt("modules")
+                .width(166.)
+                .selected_text("Source modules")
+                .show_ui(ui, |ui| {
+                    for name in modules {
+                        if ui.selectable_label(module.as_str() == name, name).clicked() {
+                            module.clone_from(name);
+                        }
+                    }
+                });
+        }
+    });
+    search(ui, field_filter, "Search fields or related models");
+    let query = field_filter.trim().to_ascii_lowercase();
+    let rows: Vec<_> = metadata
+        .fields
+        .iter()
+        .filter(|f| {
+            query.is_empty()
+                || f.name.to_ascii_lowercase().contains(&query)
+                || f.relation.to_ascii_lowercase().contains(&query)
+        })
+        .collect();
+    let included: std::collections::BTreeMap<_, _> = fields
+        .iter()
+        .map(|f| (f.source.as_str(), f.transform.as_str()))
+        .collect();
+    let width = ui.available_width() - 13.;
+    let max_height = (ui.available_height() - 112.).max(90.);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        field_row(ui, width, None);
+        if rows.is_empty() {
+            ui.add_space(10.);
+            ui.colored_label(DIM, "No matching fields.");
+        }
+        ScrollArea::vertical()
+            .id_salt(("fields", selected))
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show_rows(ui, 29., rows.len(), |ui, range| {
+                for i in range {
+                    let f = rows[i];
+                    let (tip, tint) = match included.get(f.name.as_str()) {
+                        Some(rule) => (*rule, MINT),
+                        None => match recommend(f) {
+                            Advice::Skip("Sensitive") => ("Sensitive", DANGER),
+                            Advice::Skip(why) => (why, GOLD),
+                            Advice::Include(_) => ("Review", DIM),
+                        },
+                    };
+                    field_row(ui, width, Some((f, tip, tint)));
+                }
+            });
+    });
+    ui.add_space(4.);
+    ui.colored_label(
+        DIM,
+        "Check private fields, company scope and relations before using the draft.",
+    );
+    if fields.is_empty() {
+        ui.colored_label(GOLD, "No supported scalar fields to suggest.");
+    } else if tool(
+        ui,
+        "map",
+        &format!(
+            "Review mapping  ·  {} {}",
+            fields.len(),
+            if fields.len() == 1 { "field" } else { "fields" }
+        ),
+        true,
+    )
+    .clicked()
+    {
+        return Some(Node {
+            id: 2,
+            x: 214.,
+            y: 0.,
+            kind: "module".into(),
+            key: selected.into(),
+            value: String::new(),
+            mapping: Some(Mapping {
+                module: module.clone(),
+                fields,
+            }),
+        });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -680,6 +1232,112 @@ mod tests {
             kind: kind.into(),
             ..FieldInfo::default()
         }
+    }
+
+    #[test]
+    fn primary_actions_and_field_columns_fit_desktop_sizes() {
+        let ctx = Context::default();
+        chrome::theme(&ctx);
+        for size in [vec2(1040., 680.), vec2(1360., 825.)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let render = |page: &mut Discovery| {
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(page.show(ui).is_none());
+                    },
+                );
+                let mut labels = std::collections::HashMap::new();
+                for shape in &output.shapes {
+                    if let Shape::Text(t) = &shape.shape {
+                        labels.insert(
+                            t.galley.text().to_owned(),
+                            Rect::from_min_size(t.pos, t.galley.size()),
+                        );
+                    }
+                }
+                output.drop_without_applying_deltas();
+                labels
+            };
+            let mut page = Discovery::new();
+            for kind in ["postgres", "rpc", "backup"] {
+                page.set_kind(kind);
+                let labels = render(&mut page);
+                assert!(screen.contains_rect(labels["Discover source"]));
+            }
+            page.inventory = Some(Metadata {
+                models: vec!["demo.item".into()],
+                ..Metadata::default()
+            });
+            page.select("demo.item".into());
+            assert!(screen.contains_rect(render(&mut page)["Inspect fields"]));
+            let mut id = info("id", "integer");
+            id.required = true;
+            page.details = Some(Metadata {
+                fields: vec![id, info("x_password", "char")],
+                ..Metadata::default()
+            });
+            let labels = render(&mut page);
+            for (column, value) in [
+                ("FIELD", "id"),
+                ("TYPE", "integer"),
+                ("REQUIRED", "Yes"),
+                ("MAPPING", "Sensitive"),
+            ] {
+                assert!((labels[column].left() - labels[value].left()).abs() <= 1.);
+            }
+            assert!(screen.contains_rect(labels["Review mapping  ·  1 field"]));
+        }
+    }
+
+    #[test]
+    fn validation_follows_the_selected_source_without_echoing_values() {
+        let mut page = Discovery::new();
+        page.set_kind("backup");
+        page.submit();
+        assert!(page.error.contains("backup file") && !page.error.contains("PostgreSQL"));
+        assert!(page.pending.is_none());
+        page.address = "registry.sql".into();
+        assert_eq!(page.validation_error(), None);
+        page.set_kind("rpc");
+        assert_eq!(page.validation_error(), Some("Enter the Odoo service URL."));
+        page.address = "https://erp.example.invalid".into();
+        page.database = "demo".into();
+        page.user = "reader".into();
+        assert_eq!(
+            page.validation_error(),
+            Some("Enter an API key or password.")
+        );
+        page.set_test_secret();
+        assert_eq!(page.validation_error(), None);
+        page.set_kind("postgres");
+        page.address = "127.0.0.1".into();
+        for port in ["0", "65536", "+5432", "abc"] {
+            page.port = port.into();
+            assert_eq!(
+                page.validation_error(),
+                Some("Enter a PostgreSQL port from 1 to 65535.")
+            );
+        }
+    }
+
+    #[test]
+    fn shared_warnings_appear_once_and_keep_source_order() {
+        let inventory = Metadata {
+            warnings: vec!["Backup".into(), "Registry".into()],
+            ..Default::default()
+        };
+        let details = Metadata {
+            warnings: vec!["Backup".into(), "Access".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            warnings(&inventory, Some(&details)).collect::<Vec<_>>(),
+            ["Backup", "Registry", "Access"]
+        );
     }
 
     #[test]
