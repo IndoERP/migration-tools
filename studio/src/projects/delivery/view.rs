@@ -166,12 +166,40 @@ fn business_results(ui: &mut Ui, m: &Meter) {
                 ui.colored_label(
                     GOLD,
                     format!(
-                        "Unexplained movements in {} account groups and {} partner groups",
+                        "Outside the historical comparison   ·   {} account groups   ·   {} partner groups",
                         num(a.unexplained_accounts),
                         num(a.unexplained_partner_accounts)
                     ),
                 );
             }
+        }
+        if !r.evidence.is_empty() {
+            ui.add_space(8.);
+            caption(ui, "SUPPORTING EVIDENCE");
+            for &(title, fields) in domains::evidence_groups(&r.domain) {
+                if !fields.iter().any(|(k, _)| r.evidence.contains_key(*k)) {
+                    continue;
+                }
+                frame()
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(title).strong());
+                            for &(key, label) in fields {
+                                if let Some(count) = r.evidence.get(key) {
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        ui.colored_label(MINT, num(*count));
+                                        ui.label(label);
+                                    });
+                                }
+                            }
+                        });
+                    });
+            }
+            ui.small("Counts reflect visible records only. They may overlap and do not authorize changes.");
         }
         if r.reasons.is_empty() {
             continue;

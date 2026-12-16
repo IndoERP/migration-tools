@@ -42,6 +42,61 @@ pub(super) struct Counts {
     pub readiness: Option<BTreeMap<String, u64>>,
     pub candidates: Option<u64>,
     pub attribution: Option<Attribution>,
+    #[serde(default)]
+    pub evidence: BTreeMap<String, u64>,
+}
+
+// Counts may overlap. They describe the records behind a discrepancy and
+// must never be deducted from exceptions or treated as delivery clearance.
+pub(super) type EvidenceGroup = (&'static str, &'static [(&'static str, &'static str)]);
+pub(super) fn evidence_groups(domain: &str) -> &'static [EvidenceGroup] {
+    match domain {
+        "approvals" => &[(
+            "Employee records",
+            &[
+                ("employees", "Employees affected"),
+                ("active_contracts", "Active source contracts"),
+                ("prior_departures", "Contracts after departure"),
+                ("unmapped_accounts", "Unmapped accounts"),
+                ("unmapped_contacts", "Unmapped contacts"),
+                ("independent_managers", "Independent managers found"),
+            ],
+        )],
+        "ledger" => &[
+            (
+                "Payroll",
+                &[
+                    ("replacement_slips", "Slips on replacement"),
+                    ("changed_line_sets", "Slips with line changes"),
+                    ("previous_visible", "Prior entries visible"),
+                    ("reversals_visible", "Reversals visible"),
+                    ("attachments_visible", "Attachments visible"),
+                    ("approval_entries_visible", "Approvals visible"),
+                    ("signed_links_visible", "Signed links visible"),
+                ],
+            ),
+            (
+                "Bank and expenses",
+                &[
+                    ("bank_revisions", "Bank revisions"),
+                    ("open_bank_lines", "Open bank lines"),
+                    ("open_expense_bills", "Open source bills"),
+                    ("efa_paid_bills", "Paid destination bills"),
+                    ("reopened_pairs", "Reopened bill and expense pairs"),
+                    ("source_matches", "Source settlements"),
+                ],
+            ),
+            (
+                "Purchases",
+                &[
+                    ("unseen_bills", "Bills outside source visibility"),
+                    ("returned_orders", "Orders returned to RFQ"),
+                    ("protected_bills", "Destination resets blocked"),
+                ],
+            ),
+        ],
+        _ => &[],
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -115,6 +170,13 @@ struct Progress {
 
 fn parse(name: &str, bytes: &[u8]) -> Result<Counts, String> {
     let r: Counts = serde_json::from_slice(bytes).map_err(|_| FAIL)?;
+    if r.evidence.keys().any(|key| {
+        !evidence_groups(name)
+            .iter()
+            .any(|(_, fields)| fields.iter().any(|(k, _)| key == k))
+    }) {
+        return Err(FAIL.into());
+    }
     match (&r.readiness, r.candidates) {
         (None, None) => {}
         (Some(readiness), Some(candidates)) if name == "approvals" => {
@@ -415,6 +477,27 @@ mod tests {
         report["attribution"]["net"] = json!(1);
         report["domain"] = json!("approvals");
         assert!(parse("approvals", report.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn restrict_evidence_to_numeric_domain_fields_without_changing_totals() {
+        let mut report = json!({"domain":"ledger","status":"differences","processed":4,"exceptions":1,
+            "evidence":{"reopened_pairs":12,"unseen_bills":1,"approval_entries_visible":0}});
+        let check = |v: &serde_json::Value| parse("ledger", v.to_string().as_bytes());
+        let counts = check(&report).unwrap();
+        assert_eq!(counts.exceptions, 1);
+        assert_eq!(counts.evidence["approval_entries_visible"], 0);
+        for invalid in [
+            json!({"unseen_bills":"private"}),
+            json!({"unseen_bills":-1}),
+            json!({"reference":1}),
+            json!({"employees":1}),
+        ] {
+            report["evidence"] = invalid;
+            assert!(check(&report).is_err());
+        }
+        report["domain"] = json!("approvals");
+        assert!(parse("approvals", report.to_string().as_bytes()).is_ok());
     }
 
     #[test]
