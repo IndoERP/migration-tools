@@ -39,6 +39,8 @@ pub(super) struct Counts {
     pub outbox: Option<u64>,
     #[serde(default)]
     pub reasons: BTreeMap<String, u64>,
+    pub readiness: Option<BTreeMap<String, u64>>,
+    pub candidates: Option<u64>,
     pub attribution: Option<Attribution>,
 }
 
@@ -77,6 +79,15 @@ pub(super) fn reason_label(domain: &str, key: &str) -> Option<&'static str> {
     })
 }
 
+pub(super) fn readiness_label(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "owner_without_user" => "No requester account",
+        "owner_identity" => "Source account ineligible",
+        "owner_access" => "Destination account ineligible",
+        _ => return None,
+    })
+}
+
 impl Counts {
     pub(super) fn summary(&self) -> Result<String, String> {
         match (self.domain.as_str(), self.exceptions) {
@@ -87,6 +98,9 @@ impl Counts {
                 "Reconciliation QA did not pass. Review the differences before delivery.".into(),
             ),
             ("mail", _) => Ok("Mail checkpoint verified locally. No messages sent.".into()),
+            ("approvals", 0) if self.readiness.as_ref().is_some_and(|r| !r.is_empty()) => {
+                Ok("Reviewer assignments match. Check requester access separately.".into())
+            }
             (_, 0) => Ok("Read-back complete. No destination changes.".into()),
             _ => Ok("Differences found. No destination changes.".into()),
         }
@@ -101,6 +115,23 @@ struct Progress {
 
 fn parse(name: &str, bytes: &[u8]) -> Result<Counts, String> {
     let r: Counts = serde_json::from_slice(bytes).map_err(|_| FAIL)?;
+    match (&r.readiness, r.candidates) {
+        (None, None) => {}
+        (Some(readiness), Some(candidates)) if name == "approvals" => {
+            let held = readiness.iter().try_fold(0u64, |sum, (key, &n)| {
+                readiness_label(key)?;
+                (n > 0).then_some(())?;
+                sum.checked_add(n)
+            });
+            if held.is_none_or(|n| n > r.processed)
+                || candidates > readiness.get("owner_without_user").copied().unwrap_or(0)
+                || candidates > r.reasons.get("manager_mismatch").copied().unwrap_or(0)
+            {
+                return Err(FAIL.into());
+            }
+        }
+        _ => return Err(FAIL.into()),
+    }
     if r.attribution.as_ref().is_some_and(|a| {
         name != "ledger"
             || r.exceptions == 0
@@ -384,6 +415,48 @@ mod tests {
         report["attribution"]["net"] = json!(1);
         report["domain"] = json!("approvals");
         assert!(parse("approvals", report.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn reviewer_differences_do_not_double_count_requester_readiness() {
+        let report = json!({"domain":"approvals","processed":4,"exceptions":2,"status":"differences",
+            "reasons":{"manager_mismatch":1,"self_review":1},
+            "readiness":{"owner_without_user":2,"owner_access":1},"candidates":1});
+        let check = |v: &serde_json::Value| parse("approvals", v.to_string().as_bytes());
+        let parsed = check(&report).unwrap();
+        assert_eq!(parsed.exceptions, 2);
+        assert_eq!(parsed.candidates, Some(1));
+        let mut matched = data("approvals");
+        matched["readiness"] = json!({"owner_identity":1});
+        matched["candidates"] = json!(0);
+        assert!(
+            check(&matched)
+                .unwrap()
+                .summary()
+                .unwrap()
+                .contains("requester")
+        );
+        for bad in [
+            json!({"unknown":1}),
+            json!({"owner_identity":0}),
+            json!({"owner_without_user":1,"owner_access":u64::MAX}),
+            json!({"owner_without_user":5}),
+            json!({"owner_without_user":"2"}),
+            json!({"owner_identity":1}),
+            json!({"self_review":2}),
+            json!(null),
+        ] {
+            let mut invalid = report.clone();
+            invalid["readiness"] = bad;
+            assert!(check(&invalid).is_err());
+        }
+        for n in [json!(2), json!(-1), json!(null)] {
+            let mut invalid = report.clone();
+            invalid["candidates"] = n;
+            assert!(check(&invalid).is_err());
+        }
+        matched["domain"] = json!("ledger");
+        assert!(parse("ledger", matched.to_string().as_bytes()).is_err());
     }
 
     #[test]

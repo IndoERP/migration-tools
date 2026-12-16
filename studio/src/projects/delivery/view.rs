@@ -38,6 +38,23 @@ const LIVE: [(&str, &str); 6] = [
     REHEARSAL[5],
 ];
 
+const CHECK_KEYS: [(&str, Key, &str); 3] = [
+    ("ledger", Key::J, "Ctrl/Cmd+Shift+J"),
+    ("approvals", Key::U, "Ctrl/Cmd+Shift+U"),
+    ("qa", Key::E, "Ctrl/Cmd+Shift+E"),
+];
+
+fn check_shortcut(ui: &mut Ui, enabled: &[String]) -> Option<&'static str> {
+    if !ui.is_enabled() || ui.ctx().egui_wants_keyboard_input() {
+        return None;
+    }
+    CHECK_KEYS.into_iter().find_map(|(key, letter, _)| {
+        (enabled.iter().any(|k| k == key)
+            && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, letter)))
+        .then_some(key)
+    })
+}
+
 // Run one packet at a time so peak memory is bounded by the largest input.
 // Never include private filenames or a successful batch count on failure.
 fn check_reports(paths: &[PathBuf], live: &Live, stop: &AtomicBool) -> Result<String, String> {
@@ -115,6 +132,27 @@ fn business_results(ui: &mut Ui, m: &Meter) {
         }
     });
     for r in &m.domains {
+        if let (Some(readiness), Some(candidates)) = (&r.readiness, r.candidates) {
+            ui.add_space(8.);
+            caption(ui, "REQUESTER ACCESS");
+            ui.horizontal_wrapped(|ui| {
+                if readiness.is_empty() {
+                    ui.label("No requester access issues reported.");
+                }
+                for (key, count) in readiness {
+                    if let Some(label) = domains::readiness_label(key) {
+                        ui.colored_label(GOLD, num(*count));
+                        ui.label(label);
+                        ui.add_space(8.);
+                    }
+                }
+            });
+            ui.small("Access counts can overlap reviewer differences. Each count represents assignments.");
+            ui.label(format!(
+                "Reviewer changes to check in QA   ·   {}",
+                num(candidates)
+            ));
+        }
         if let Some(a) = &r.attribution {
             ui.add_space(8.);
             caption(ui, "HISTORICAL ACTIVITY");
@@ -142,7 +180,7 @@ fn business_results(ui: &mut Ui, m: &Meter) {
         caption(
             ui,
             match r.domain.as_str() {
-                "approvals" => "APPROVAL EXCEPTIONS",
+                "approvals" => "REVIEWER DIFFERENCES",
                 "ledger" => "DIFFERENCES BY REPORT",
                 _ => "UNRESOLVED DIFFERENCES",
             },
@@ -703,27 +741,39 @@ impl Delivery {
                         self.spawn(None, move |_, _| Ok((verifier.recovery()?, None)));
                     }
                     if !verifier.destination_checks.is_empty() {
+                        let mut selected = None;
                         ui.menu_button("Live checks", |ui| {
                             for (key, label) in domains::ONLINE {
+                                if !verifier.destination_checks.iter().any(|id| id == key) {
+                                    continue;
+                                }
                                 let (action, hint) = if key == "qa" {
                                     ("Run reconciliation QA".to_owned(), "Compare ledger and approval records in a local QA copy. No delivery or changes to the source or destination.")
                                 } else {
                                     (format!("Verify {label}"), "Read records from the registered systems. No changes.")
                                 };
-                                if verifier.destination_checks.iter().any(|id| id == key)
-                                    && ui
-                                        .button(action)
-                                        .on_hover_text(hint)
-                                        .clicked()
-                                {
+                                let mut button=Button::new(action);
+                                if let Some((_,_,label))=CHECK_KEYS.iter().find(|(id,_,_)| *id==key) {
+                                    button=button.shortcut_text(*label);
+                                }
+                                if ui.add(button).on_hover_text(hint).clicked() {
                                     ui.close();
-                                    let verifier = verifier.clone();
-                                    self.spawn(None, move |meter, stop| {
-                                        Ok((verifier.online_check(key, meter, stop)?, None))
-                                    });
+                                    selected=Some(key);
                                 }
                             }
                         });
+                        if selected.is_none()
+                            && self.confirm_operator.is_none()
+                            && self.confirm.is_none()
+                        {
+                            selected = check_shortcut(ui, &verifier.destination_checks);
+                        }
+                        if let Some(key) = selected {
+                            let verifier = verifier.clone();
+                            self.spawn(None, move |meter, stop| {
+                                Ok((verifier.online_check(key, meter, stop)?, None))
+                            });
+                        }
                     }
                     if verifier.mail_capture
                         && tool(ui, "database", "Capture mail metadata", false)
@@ -1134,6 +1184,39 @@ fn check_cutover(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn online_shortcuts_require_registration_and_both_modifiers() {
+        let ctx = Context::default();
+        let press = |key, modifiers, registered: &[String]| {
+            let mut selected = None;
+            let output = ctx.run_ui(
+                RawInput {
+                    events: vec![Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    selected = check_shortcut(ui, registered).or(selected);
+                },
+            );
+            output.drop_without_applying_deltas();
+            selected
+        };
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (name, key, _) in CHECK_KEYS {
+            let registered = [name.to_owned()];
+            assert_eq!(press(key, mods, &registered), Some(name));
+            assert!(press(key, mods, &["tickets".to_owned()]).is_none());
+            assert!(press(key, Modifiers::COMMAND, &registered).is_none());
+            assert!(press(key, Modifiers::SHIFT, &registered).is_none());
+        }
+    }
+
     #[test]
     fn destination_shortcuts_require_distinct_review_and_confirmation() {
         let ctx = Context::default();

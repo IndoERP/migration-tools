@@ -178,6 +178,11 @@ compare current reviewer assignments, or **Verify Ledger** to compare posted
 movements by report and cutoff against the source. The reviewer owns the trusted endpoint
 and company boundaries. A verification registration grants no delivery rights.
 
+In ERP delivery, press **Ctrl/Cmd+Shift+J** for the ledger,
+**Ctrl/Cmd+Shift+U** for approvals or **Ctrl/Cmd+Shift+E** for
+reconciliation QA. The shortcuts require a registered check and an idle
+operator. They stay inactive during text input or a pending confirmation.
+
 **Run reconciliation QA** calls `verify-qa` for a read-only comparison of
 reports and reviewer assignments in an isolated local copy. The operator
 must clean up its copy before returning the final result. Studio waits for
@@ -202,6 +207,16 @@ corresponding domain.
 | `ledger` | `profit_loss`, `balance_sheet`, `trial_balance`, `partner_ledger` |
 | `approvals` | `self_review`, `employee_unmapped`, `employee_inactive`, `employee_unavailable`, `owner_without_user`, `owner_identity`, `owner_access`, `reviewer_identity`, `reviewer_access`, `reviewer_mismatch`, `manager_mismatch` |
 | `qa` | `ledger`, `approvals` |
+
+For approvals, compare the assigned reviewer separately from the requester's
+ability to submit a document. Include both `readiness` and `candidates` to
+show the access breakdown. Count affected assignments using positive integers
+under `owner_without_user`, `owner_identity` (ineligible source account) or
+`owner_access` (ineligible destination account). Omit zero counts. The sum
+cannot exceed `processed`. These counts may overlap reviewer differences.
+`candidates` counts vacant slots to review in QA for employees without a
+login. It cannot exceed either `owner_without_user` or the `manager_mismatch`
+count. No account or assignment changes occur during this check.
 
 A ledger result with differences can also include an `attribution` object.
 Report unsigned counts for `components`, `gross_only`, `net`,
