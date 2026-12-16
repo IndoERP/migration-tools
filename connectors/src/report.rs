@@ -147,7 +147,7 @@ fn expansion(data: &Value) -> Checked<(usize, usize, usize)> {
 
 // Compute integer minor units directly from the decimal spelling. Extra
 // fractional digits are legal only when they are all zero. Never round.
-fn units(raw: &Value, scale: i32) -> Checked<i128> {
+pub(crate) fn units(raw: &Value, scale: i32) -> Checked<i128> {
     let raw = match raw {
         Value::String(s) => s.as_str(),
         Value::Number(n) => n.as_str(),

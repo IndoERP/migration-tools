@@ -1,6 +1,8 @@
 //! Preflight ownership and workflow rules for a resolved cutover profile.
 //! Validation never calls a target. In particular, recognizing an action here
 //! does not authorize its execution.
+mod business;
+pub(crate) mod directory;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -211,6 +213,7 @@ pub fn validate(config: &Value) -> Result<(), String> {
             );
         }
     }
+    business::validate(config, entities, roles, documents)?;
     Ok(())
 }
 
