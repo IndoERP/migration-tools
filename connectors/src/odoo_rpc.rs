@@ -1,6 +1,7 @@
 //! Direct Odoo JSON-RPC. The public read interface cannot choose the RPC service,
 //! execute_kw envelope, connection credentials, or a mutating method.
 use super::*;
+use std::io::{BufRead, Read};
 use std::time::Duration;
 use url::{Host, Position, Url};
 
@@ -9,6 +10,8 @@ const AUTH: &str = "Odoo JSON-RPC authentication failed";
 const METHOD: &str = "Unsupported Odoo JSON-RPC read method or arguments";
 const COMPANY: &str = "Odoo JSON-RPC context exceeds the selected companies";
 const LIMIT: u64 = 96 * 1024 * 1024;
+const MAX_FRAME: u64 = 4 * 1024 * 1024;
+const FRAME: &str = "Expected one complete RPC session request per line, up to 4 MiB";
 
 fn endpoint(address: &str) -> Result<(Url, Option<String>)> {
     let mut url = crate::service_url(address)?;
@@ -280,9 +283,83 @@ pub(super) fn direct(req: &Request, context: Value, companies: &BTreeSet<i64>) -
     Session::connect(&req.config, uid)?.read(&req.entity, &req.field, &req.body["args"], &kwargs)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadFrame {
+    operation: String,
+    entity: String,
+    field: String,
+    body: Value,
+}
+
+fn frame(input: &mut impl BufRead, bytes: &mut Vec<u8>) -> Result<bool> {
+    bytes.clear();
+    let size = input
+        .take(MAX_FRAME + 1)
+        .read_until(b'\n', bytes)
+        .map_err(|_| FRAME)?;
+    if size != 0 && bytes.last() != Some(&b'\n') {
+        return Err(FRAME.into());
+    }
+    Ok(size != 0)
+}
+
+/// One operator-selected endpoint and company scope per process. The first
+/// request authenticates. Later frames cannot substitute a config or UID.
+pub fn rpc_session(mut input: impl BufRead, emit: &mut Emit<'_>) -> Result<()> {
+    let mut bytes = Vec::new();
+    if !frame(&mut input, &mut bytes)? {
+        return Err(FRAME.into());
+    }
+    let check: Request = serde_json::from_slice(&bytes).map_err(|_| FRAME)?;
+    if check.operation != "rpc_check" || check.config["type"] != "odoo-rpc" {
+        return Err("Start an Odoo RPC session with rpc_check".into());
+    }
+    validate_source(&check)?;
+    let (context, companies) = mcp::rpc_context(&check)?;
+    let mut session = Session::connect(&check.config, None)?;
+    emit(json!(session.uid))?;
+    while frame(&mut input, &mut bytes)? {
+        let page: ReadFrame = serde_json::from_slice(&bytes).map_err(|_| FRAME)?;
+        if page.operation != "rpc_read" {
+            return Err(METHOD.into());
+        }
+        let req = Request {
+            entity: page.entity,
+            field: page.field,
+            body: page.body,
+            ..Request::default()
+        };
+        // Start from the original context so overrides never leak across pages.
+        let kwargs = options(&req, context.clone(), &companies)?;
+        emit(session.read(&req.entity, &req.field, &req.body["args"], &kwargs)?)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_session_rejects_bad_framing_and_invalid_sources_before_authentication() {
+        let mut bytes = Vec::new();
+        let oversized = vec![b' '; MAX_FRAME as usize + 8];
+        assert!(frame(&mut oversized.as_slice(), &mut bytes).is_err());
+        assert_eq!(bytes.len() as u64, MAX_FRAME + 1);
+        for invalid in [
+            "",
+            "\n",
+            "{\"operation\":\"rpc_check\",\"config\":{}}",
+            "{\"private\":true}\n",
+            "{\"operation\":\"rpc_read\",\"config\":{\"type\":\"odoo-rpc\"}}\n",
+            "{\"operation\":\"rpc_check\",\"config\":{\"type\":\"erpforall\"}}\n",
+            "{\"operation\":\"rpc_check\",\"config\":{\"type\":\"odoo-rpc\",\"page_size\":0}}\n",
+        ] {
+            let err = rpc_session(invalid.as_bytes(), &mut |_| panic!()).unwrap_err();
+            assert!(!err.contains("private"));
+        }
+    }
 
     fn request() -> Request {
         Request {

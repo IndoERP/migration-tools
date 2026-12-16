@@ -12,6 +12,7 @@ mod mcp;
 mod pg;
 #[path = "odoo_rpc.rs"]
 mod rpc;
+pub use rpc::rpc_session;
 #[path = "odoo_transport.rs"]
 mod transport;
 
@@ -145,7 +146,7 @@ pub fn execute(
     run(req, emit, false)
 }
 
-pub(super) fn run(req: &Request, emit: &mut Emit<'_>, snapshot: bool) -> Result<()> {
+fn validate_source(req: &Request) -> Result<()> {
     page_size(&req.config)?;
     if let Some(entities) = req.config.get("entities")
         && entities
@@ -156,6 +157,11 @@ pub(super) fn run(req: &Request, emit: &mut Emit<'_>, snapshot: bool) -> Result<
     {
         return Err(SOURCE.into());
     }
+    Ok(())
+}
+
+pub(super) fn run(req: &Request, emit: &mut Emit<'_>, snapshot: bool) -> Result<()> {
+    validate_source(req)?;
     match req.operation.as_str() {
         "rpc_check" if req.config["type"] == "odoo-rpc" => {}
         "rpc_read" if req.config["type"] == "odoo-rpc" && model(&req.entity) => {}

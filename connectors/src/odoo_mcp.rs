@@ -12,6 +12,11 @@ pub(super) fn scope(req: &Request) -> Result<Vec<i64>> {
     Ok(Reader::new(req)?.companies.into_iter().collect())
 }
 
+pub(super) fn rpc_context(req: &Request) -> Result<(Value, BTreeSet<i64>)> {
+    let reader = Reader::new(req)?;
+    Ok((reader.context, reader.companies))
+}
+
 struct Reader {
     context: Value,
     companies: BTreeSet<i64>,

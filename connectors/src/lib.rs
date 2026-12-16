@@ -8,6 +8,7 @@ pub mod delivery;
 mod enterprise;
 mod files;
 mod odoo;
+pub use odoo::rpc_session;
 mod odoo_xml;
 mod originals;
 pub mod report;
