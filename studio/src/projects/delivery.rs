@@ -97,7 +97,8 @@ struct SourceProgress {
 struct Meter {
     domains: Vec<domains::Counts>,
     checking_domain: Option<&'static str>,
-    mail_capture: Option<(u64, u64)>,
+    online: Option<&'static str>,
+    record_progress: Option<(u64, u64)>,
     checking: Option<(usize, usize)>,
     source_check: Option<SourceProgress>,
     operator: Option<Operation>,

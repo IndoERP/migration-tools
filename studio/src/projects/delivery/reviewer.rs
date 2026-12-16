@@ -27,6 +27,8 @@ pub(super) struct Reviewer {
     pub(super) domain_checks: Vec<String>,
     #[serde(default)]
     pub(super) mail_capture: bool,
+    #[serde(default)]
+    pub(super) destination_checks: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -349,6 +351,7 @@ impl Reviewer {
             && this.project.is_absolute()
             && this.project == file
             && domains::supported(&this.domain_checks)
+            && domains::valid_online(&this.destination_checks)
             && this.sha256.len() == 64)
             .then_some(this)
     }
@@ -368,6 +371,9 @@ impl Reviewer {
         let mut cmd = Command::new(&self.executable);
         cmd.env_clear();
         cmd.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+        if action.starts_with("verify-") && action != "verify-efa" {
+            cmd.env("STUDIO_READ_PROGRESS", "1");
+        }
         if action == "mail-capture" {
             cmd.env("STUDIO_MAIL_PROGRESS", "1");
         }
@@ -414,19 +420,35 @@ impl Reviewer {
             cancellable_read(self.command(action)?, stop)
         })
     }
-    pub(super) fn capture_mail(&self, meter: &Live, stop: &AtomicBool) -> Result<String, String> {
-        const ERROR: &str = "Mail capture stopped. Inspect the private checkpoint before resuming.";
-        if !self.mail_capture
-            || Self::load(&self.project).as_ref() != Some(self)
-            || stop.load(Ordering::Relaxed)
-        {
+    pub(super) fn online_check(
+        &self,
+        key: &'static str,
+        meter: &Live,
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
+        const ERROR: &str =
+            "Online check stopped. Review the operator checkpoint. No data was submitted.";
+        if Self::load(&self.project).as_ref() != Some(self) || stop.load(Ordering::Relaxed) {
             return Err(ERROR.into());
         }
+        let (name, command) = if key == "mail" && self.mail_capture {
+            ("Mail metadata", "mail-capture".to_owned())
+        } else {
+            let (_, name) = domains::ONLINE
+                .into_iter()
+                .find(|(k, _)| *k == key && self.destination_checks.iter().any(|id| id == key))
+                .ok_or(ERROR)?;
+            (name, format!("verify-{key}"))
+        };
         self.check()?;
-        lock(meter).checking_domain = Some("Mail metadata");
-        let mut child = self.command("mail-capture")?.spawn().map_err(|_| ERROR)?;
+        {
+            let mut m = lock(meter);
+            m.checking_domain = Some(name);
+            m.online = Some(key);
+        }
+        let mut child = self.command(&command)?.spawn().map_err(|_| ERROR)?;
         let mut reader = BufReader::new(child.stdout.take().expect("piped"));
-        let result = domains::stream(&mut reader, meter);
+        let result = domains::stream(key, &mut reader, meter);
         if result.is_err() {
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         }
@@ -437,7 +459,12 @@ impl Reviewer {
         let mut m = lock(meter);
         m.domains.push(r);
         m.checking_domain = None;
-        Ok("Mail checkpoint verified locally. No messages sent.".into())
+        Ok(if key == "mail" {
+            "Mail checkpoint verified locally. No messages sent."
+        } else {
+            "Read-back complete. No destination changes."
+        }
+        .into())
     }
     pub(super) fn recovery(&self) -> Result<String, String> {
         if !self.domain_checks.iter().any(|key| key == "recovery")

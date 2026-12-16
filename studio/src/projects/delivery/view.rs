@@ -74,8 +74,10 @@ fn business_results(ui: &mut Ui, m: &Meter) {
     ui.add_space(6.);
     caption(
         ui,
-        if m.mail_capture.is_some() {
+        if m.online == Some("mail") {
             "SOURCE METADATA"
+        } else if m.online.is_some() {
+            "LIVE READ-BACK"
         } else {
             "ARCHIVE CHECKS   /   HISTORICAL EVIDENCE"
         },
@@ -85,6 +87,7 @@ fn business_results(ui: &mut Ui, m: &Meter) {
         for r in &m.domains {
             let label = domains::CHECKS
                 .iter()
+                .chain(domains::ONLINE.iter())
                 .find(|(key, _)| *key == r.domain)
                 .unwrap()
                 .1;
@@ -576,9 +579,9 @@ impl Delivery {
 
     fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
         if self.running() {
-            if lock(&self.meter).checking_domain == Some("Mail metadata") {
+            if lock(&self.meter).online.is_some() {
                 ui.spinner();
-                ui.label("Saving a private checkpoint…");
+                ui.label("Waiting for the operator to finish safely…");
                 return;
             }
             if lock(&self.meter).operator.is_some() {
@@ -638,13 +641,33 @@ impl Delivery {
                         let verifier = verifier.clone();
                         self.spawn(None, move |_, _| Ok((verifier.recovery()?, None)));
                     }
+                    if !verifier.destination_checks.is_empty() {
+                        ui.menu_button("Live checks", |ui| {
+                            for (key, label) in domains::ONLINE {
+                                if verifier.destination_checks.iter().any(|id| id == key)
+                                    && ui
+                                        .button(format!("Verify {label}"))
+                                        .on_hover_text(
+                                            "Read records from the registered systems. No changes.",
+                                        )
+                                        .clicked()
+                                {
+                                    ui.close();
+                                    let verifier = verifier.clone();
+                                    self.spawn(None, move |meter, stop| {
+                                        Ok((verifier.online_check(key, meter, stop)?, None))
+                                    });
+                                }
+                            }
+                        });
+                    }
                     if verifier.mail_capture
                         && tool(ui, "database", "Capture mail metadata", false)
                             .on_hover_text("Read or resume a bounded source snapshot. No addresses, content or sending.")
                             .clicked()
                     {
                         self.spawn(None, move |meter, stop| {
-                            Ok((verifier.capture_mail(meter, stop)?, None))
+                            Ok((verifier.online_check("mail",meter, stop)?, None))
                         });
                     }
                 }
@@ -923,7 +946,7 @@ impl Delivery {
                                 ui.spinner();
                                 ui.colored_label(MINT,format!("Checking {name}    ·    {:.1} s",start.elapsed().as_secs_f32()));
                             });
-                            if let Some((done,total))=m.mail_capture{
+                            if let Some((done,total))=m.record_progress{
                                 ui.add(egui::ProgressBar::new(done as f32/total as f32).text(format!("{} / {} records",num(done),num(total))));
                             }
                         }else if let Some(check) = m.source_check {

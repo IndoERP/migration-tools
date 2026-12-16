@@ -12,6 +12,18 @@ pub(super) const CHECKS: [(&str, &str); 7] = [
     ("approvals", "Approvals"),
     ("marketing", "Marketing"),
 ];
+pub(super) const ONLINE: [(&str, &str); 3] = [
+    ("files", "Files"),
+    ("tickets", "Tickets"),
+    ("approvals", "Approvals"),
+];
+pub(super) fn valid_online(keys: &[String]) -> bool {
+    keys.len() <= ONLINE.len()
+        && keys
+            .iter()
+            .enumerate()
+            .all(|(i, k)| ONLINE.iter().any(|(key, _)| key == k) && !keys[..i].contains(k))
+}
 const FAIL: &str = "Incomplete business check. Inspect the operator checkpoint.";
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +67,11 @@ fn parse(name: &str, bytes: &[u8]) -> Result<Counts, String> {
     Ok(r)
 }
 
-pub(super) fn stream(mut reader: impl BufRead, live: &Live) -> Result<Counts, String> {
+pub(super) fn stream(
+    domain: &str,
+    mut reader: impl BufRead,
+    live: &Live,
+) -> Result<Counts, String> {
     use std::io::Read;
     let mut line = Vec::new();
     let mut last = None;
@@ -79,9 +95,9 @@ pub(super) fn stream(mut reader: impl BufRead, live: &Live) -> Result<Counts, St
                 return Err(FAIL.into());
             }
             last = Some((done, total));
-            lock(live).mail_capture = last;
+            lock(live).record_progress = last;
         } else {
-            let r = parse("mail", &line)?;
+            let r = parse(domain, &line)?;
             if last != Some((r.processed, r.processed)) {
                 return Err(FAIL.into());
             }
@@ -224,6 +240,33 @@ mod tests {
         assert!(recovery(p.to_string().as_bytes()).is_err());
     }
     #[test]
+    fn destination_checks_never_accept_writes_or_mismatched_counts() {
+        assert!(valid_online(&[
+            "files".into(),
+            "tickets".into(),
+            "approvals".into()
+        ]));
+        assert!(!valid_online(&["apply".into()]));
+        assert!(!valid_online(&["payroll".into()]));
+        assert!(!valid_online(&["files".into(), "files".into()]));
+        let seq = format!("{}\n{}\n", json!({"done":4,"total":4}), data("tickets"));
+        let live = Live::default();
+        assert_eq!(
+            stream("tickets", seq.as_bytes(), &live).unwrap().processed,
+            4
+        );
+        assert!(stream("files", seq.as_bytes(), &live).is_err());
+        assert!(
+            stream(
+                "tickets",
+                seq.replace(r#""processed":4"#, r#""processed":3"#)
+                    .as_bytes(),
+                &live
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn incomplete_or_misdirected_summaries_are_not_shown() {
         let mut bad = data("mail");
         bad["inbox"] = json!(4);
@@ -235,14 +278,14 @@ mod tests {
         let live = Live::default();
         let head = "{\"done\":8,\"total\":8}\n";
         let ok = format!("{head}{}\n", data("mail"));
-        assert_eq!(stream(ok.as_bytes(), &live).unwrap().inbox, Some(2));
+        assert_eq!(stream("mail", ok.as_bytes(), &live).unwrap().inbox, Some(2));
         for s in [
             format!("{head}{ok}"),
             format!("{ok}{head}"),
             format!("{}\n", data("mail")),
             ok.replace("\"done\":8", "\"done\":7"),
         ] {
-            assert!(stream(s.as_bytes(), &live).is_err());
+            assert!(stream("mail", s.as_bytes(), &live).is_err());
         }
     }
 }

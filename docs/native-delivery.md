@@ -166,3 +166,20 @@ and a fixed positive `total`, followed by the aggregate mail result. The
 processed count must match the final total. The operator owns private,
 resumable storage. It must exclude addresses, message bodies and display
 names, and must never send mail. This action never runs through **Check all**.
+
+### Online verification
+
+Add `"destination_checks": ["files", "tickets", "approvals"]` or a subset
+to the same private registration to enable **Live checks**. Each menu item
+starts one read-only operation. **Check all** never starts these requests.
+Select **Verify Files** to verify ownership, content and access, **Verify
+Tickets** to verify completed service records, or **Verify Approvals** to
+compare current reviewer assignments. The reviewer owns the trusted endpoint
+and company boundaries. A verification registration grants no delivery rights.
+
+The reviewer receives `verify-<name> <absolute-project-path>` and
+`STUDIO_READ_PROGRESS=1`. Emit the same bounded progress stream used by mail
+capture, followed by the aggregate result for that name. Never return
+addresses, IDs, attachments, ticket text or employee names. A nonzero exit,
+unexpected result, missing final count or changed scope invalidates the run.
+A completed comparison can report differences even when transport succeeded.
