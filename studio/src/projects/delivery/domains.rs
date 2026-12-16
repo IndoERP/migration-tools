@@ -49,8 +49,18 @@ pub(super) struct Counts {
 // Counts may overlap. They describe the records behind a discrepancy and
 // must never be deducted from exceptions or treated as delivery clearance.
 pub(super) type EvidenceGroup = (&'static str, &'static [(&'static str, &'static str)]);
+const STATEMENTS: EvidenceGroup = (
+    "Migration statements · separate from posted books",
+    &[
+        ("statement_checks", "Comparisons"),
+        ("statement_matches", "Matched after adjustments"),
+        ("statement_components", "Document effects"),
+        ("statement_exports", "Private reports verified against QA"),
+    ],
+);
 pub(super) fn evidence_groups(domain: &str) -> &'static [EvidenceGroup] {
     match domain {
+        "qa" => &[STATEMENTS],
         "approvals" => &[(
             "Employee records",
             &[
@@ -63,6 +73,7 @@ pub(super) fn evidence_groups(domain: &str) -> &'static [EvidenceGroup] {
             ],
         )],
         "ledger" => &[
+            STATEMENTS,
             (
                 "Payroll",
                 &[
@@ -170,6 +181,38 @@ struct Progress {
 
 fn parse(name: &str, bytes: &[u8]) -> Result<Counts, String> {
     let r: Counts = serde_json::from_slice(bytes).map_err(|_| FAIL)?;
+    if STATEMENTS
+        .1
+        .iter()
+        .any(|(k, _)| r.evidence.contains_key(*k))
+    {
+        let [
+            Some(&checks),
+            Some(&matches),
+            Some(&components),
+            Some(&exports),
+        ] = [
+            "statement_checks",
+            "statement_matches",
+            "statement_components",
+            "statement_exports",
+        ]
+        .map(|key| r.evidence.get(key))
+        else {
+            return Err(FAIL.into());
+        };
+        if checks == 0
+            || checks > r.processed
+            || matches > checks
+            || components == 0
+            || exports > 1
+            || (exports == 1 && (matches != checks || name != "ledger"))
+            || (name == "ledger" && (checks != r.processed || r.exceptions == 0))
+            || (name == "qa" && !r.reasons.contains_key("ledger"))
+        {
+            return Err(FAIL.into());
+        }
+    }
     if r.evidence.keys().any(|key| {
         !evidence_groups(name)
             .iter()
@@ -456,6 +499,25 @@ mod tests {
         assert_eq!(result.reasons["approvals"], 2);
         let input = format!("{matched}\n");
         assert!(stream("qa", input.as_bytes(), &meter).is_err());
+    }
+    #[test]
+    fn statement_export_cannot_clear_destination_differences() {
+        let mut report = json!({"domain":"qa","processed":12,"exceptions":2,"status":"differences",
+            "reasons":{"ledger":2}, "evidence":{"statement_checks":8,"statement_matches":8,
+            "statement_components":5,"statement_exports":0}});
+        let check = |v: &serde_json::Value| parse("qa", v.to_string().as_bytes());
+        assert!(check(&report).unwrap().summary().is_err());
+        report["evidence"]["statement_exports"] = json!(1);
+        assert!(check(&report).is_err());
+        report["domain"] = json!("ledger");
+        report["processed"] = json!(8);
+        report["reasons"] = json!({"trial_balance":2});
+        let live = |v: &serde_json::Value| parse("ledger", v.to_string().as_bytes());
+        assert_eq!(live(&report).unwrap().exceptions, 2);
+        for invalid in [json!(7), json!(9), json!(null)] {
+            report["evidence"]["statement_matches"] = invalid;
+            assert!(live(&report).is_err());
+        }
     }
     #[test]
     fn attribution_explains_activity_without_resolving_comparisons() {
