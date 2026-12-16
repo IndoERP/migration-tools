@@ -36,6 +36,20 @@ impl Operation {
     pub(super) fn live(self) -> bool {
         matches!(self, Self::Apply | Self::Verify)
     }
+    fn finish(self, success: bool, result: Result<String, String>) -> Result<String, String> {
+        if success && result.is_ok() {
+            return result;
+        }
+        match self {
+            Self::Apply => Err(
+                "Destination result unconfirmed. Inspect the operator receipt before continuing.".into(),
+            ),
+            Self::Verify => Err(
+                "Read-only verification incomplete. Check connectivity and the current delivery receipt. No delivery was requested.".into(),
+            ),
+            _ => result.and(Err(FAIL.into())),
+        }
+    }
     fn command(self) -> &'static str {
         match self {
             Self::Refresh => "refresh",
@@ -318,18 +332,8 @@ impl Reviewer {
         if result.is_err() {
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         }
-        let exit = child.wait().map_err(|_| FAIL)?;
-        if operation.live() && (!exit.success() || result.is_err()) {
-            return Err(
-                "Destination result unconfirmed. Inspect the operator receipt before continuing."
-                    .into(),
-            );
-        }
-        let summary = result?;
-        if !exit.success() {
-            return Err(FAIL.into());
-        }
-        Ok(summary)
+        let success = child.wait().is_ok_and(|status| status.success());
+        operation.finish(success, result)
     }
     pub(super) fn load(file: &Path) -> Option<Self> {
         let path = std::env::home_dir()?.join(".config/erp-migration-studio/reviewer.json");
@@ -740,6 +744,19 @@ mod tests {
         assert_eq!(r.target(2), Some("Demo ERP"));
         assert_eq!(Operation::Verify.command(), "verify-efa");
         assert_eq!(Operation::Apply.command(), "apply-efa");
+    }
+    #[test]
+    fn read_only_failures_never_suggest_an_unconfirmed_write() {
+        for (ok, result) in [(true, Err(FAIL.into())), (false, Ok("stale".into()))] {
+            let verify = Operation::Verify.finish(ok, result.clone()).unwrap_err();
+            assert!(verify.contains("Read-only") && !verify.contains("unconfirmed"));
+            assert!(
+                Operation::Apply
+                    .finish(ok, result)
+                    .unwrap_err()
+                    .contains("unconfirmed")
+            );
+        }
     }
     #[test]
     fn destination_needs_one_complete_final_receipt() {
