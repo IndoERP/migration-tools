@@ -1,0 +1,57 @@
+{
+  "kind": "payment_history",
+  "company": 5,
+  "target_generation": "example-2",
+  "originals": [
+    {
+      "payment_ref": "sample.payment", "payment_id": 7, "move_ref": "sample.posted",
+      "move_id": 13, "issued_number": "PAY/100"
+    },
+    {
+      "payment_ref": "sample.second", "payment_id": 8, "move_ref": "sample.foreign",
+      "move_id": 14, "issued_number": "FX/200", "adjustment_ref": "sample.fee", "adjustment_id": 27
+    }
+  ],
+  "before": {
+    "bindings": {
+      "account.payment": {"sample.payment": 7, "sample.second": 8},
+      "account.move": {"sample.posted": 13, "sample.foreign": 14},
+      "account.move.line": {"sample.fee": 27}
+    },
+    "payments": [
+      {"id": 7, "company_id": 5, "state": "draft", "move_id": false, "history_adoption": null},
+      {"id": 8, "company_id": 5, "state": "draft", "move_id": false, "history_adoption": null}
+    ],
+    "moves": [
+      {"id": 13, "company_id": 5, "state": "posted", "origin_payment_id": false},
+      {"id": 14, "company_id": 5, "state": "posted", "origin_payment_id": false}
+    ]
+  },
+  "after": {
+    "bindings": {
+      "account.payment": {"sample.payment": 7, "sample.second": 8},
+      "account.move": {"sample.posted": 13, "sample.foreign": 14},
+      "account.move.line": {"sample.fee": 27}
+    },
+    "payments": [
+      {
+        "id": 7, "company_id": 5, "state": "paid", "move_id": 13, "name": "PAY/100",
+        "history_adoption": {
+          "payment_ref": "sample.payment", "move_ref": "sample.posted", "original_number": "PAY/100",
+          "adjustment_ref": null, "adjustment_id": null, "user_id": 2, "adopted_at": "2026-03-31T16:00:00Z"
+        }
+      },
+      {
+        "id": 8, "company_id": 5, "state": "reconciled", "move_id": 14, "name": "FX/200",
+        "history_adoption": {
+          "payment_ref": "sample.second", "move_ref": "sample.foreign", "original_number": "FX/200",
+          "adjustment_ref": "sample.fee", "adjustment_id": 27, "user_id": 2, "adopted_at": "2026-03-31T16:00:00Z"
+        }
+      }
+    ],
+    "moves": [
+      {"id": 13, "company_id": 5, "state": "posted", "origin_payment_id": 7},
+      {"id": 14, "company_id": 5, "state": "posted", "origin_payment_id": 8}
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "original_allocations", "company": 4, "target_generation": "training-1",
+  "batch_size": 100,
+  "endpoints": {"demo.debit": 11, "demo.credit": 12},
+  "bindings": {"demo.debit": 11, "demo.credit": 12},
+  "originals": [{
+    "reference": "demo.partial", "debit_ref": "demo.debit", "credit_ref": "demo.credit",
+    "source_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "full_reference": false, "max_date": "2026-01-01",
+    "amount": "145.00", "debit_amount_currency": "145", "credit_amount_currency": "145.0"
+  }],
+  "after": {
+    "ids": [23],
+    "records": {"23": {
+      "id": 23, "company_id": 4, "debit_move_id": 11, "credit_move_id": 12,
+      "max_date": "2026-01-01", "amount": "145.0",
+      "debit_amount_currency": 145, "credit_amount_currency": "145"
+    }}
+  }
+}

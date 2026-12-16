@@ -1,0 +1,32 @@
+{
+  "kind": "private_counterparties",
+  "target_generation": "demo-1",
+  "company": 7,
+  "external_id": "__import__.archived_party_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "meta": {"type": {"selection": [["contact", "Contact"], ["archived_private", "Private archived party"]]}},
+  "before": {"bindings": {}, "records": {}},
+  "created": [12],
+  "after": {
+    "bindings": {"__import__.archived_party_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": 12},
+    "records": {
+      "12": {
+        "id": 12,
+        "name": "Private archived party",
+        "type": "archived_private",
+        "active": false,
+        "company_id": 7,
+        "parent_id": false,
+        "ref": null,
+        "email": false,
+        "phone": "",
+        "vat": null,
+        "street": null,
+        "street2": null,
+        "city": null,
+        "zip": null,
+        "website": null,
+        "user_ids": []
+      }
+    }
+  }
+}

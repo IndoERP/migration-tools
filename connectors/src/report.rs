@@ -1,11 +1,18 @@
 //! Offline checks on saved financial reports, ledger periods and analytic
 //! projections. Return counts without record identities or amounts.
+mod adoption;
 mod analytic;
 mod balances;
+pub mod bank_history;
 mod input;
 pub mod issued_installments;
+pub mod issued_tax;
 pub mod legacy_units;
+pub mod original_allocations;
+pub mod payment_history;
 mod periods;
+pub mod private_counterparties;
+pub mod purchase_bill_origins;
 mod quote_identity;
 pub mod recognition;
 mod stock_dates;
@@ -403,6 +410,12 @@ pub fn check(data: &Value) -> Result<String, String> {
             Some("legacy_units") => legacy_units::check(data),
             Some("issued_recognition") => recognition::check(data),
             Some("stock_plan") => stock_plan::check(data),
+            Some("bank_history") => bank_history::check(data),
+            Some("payment_history") => payment_history::check(data),
+            Some("issued_tax") => issued_tax::check(data),
+            Some("original_allocations") => original_allocations::check(data),
+            Some("purchase_bill_origins") => purchase_bill_origins::check(data),
+            Some("private_counterparties") => private_counterparties::check(data),
             _ => Err("Unknown report check.".into()),
         };
     }

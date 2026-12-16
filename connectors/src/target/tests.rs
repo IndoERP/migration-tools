@@ -465,3 +465,5 @@ fn draft_context_requires_authorized_identified_journal_lines() {
     assert_eq!(posts[0].path, "account.move/load");
     assert_eq!(posts[0].body()["context"]["check_move_validity"], false);
 }
+
+mod history;

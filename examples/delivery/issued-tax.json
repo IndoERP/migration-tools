@@ -1,0 +1,40 @@
+{
+  "kind": "issued_tax",
+  "target_generation": "demo-1",
+  "company": 1,
+  "company_currency_id": 1,
+  "currency_id": 2,
+  "document_ref": "demo.bill",
+  "document_id": 20,
+  "items": [
+    {"line_ref":"demo.charge","line_id":31,"tax_id":8,"repartition_id":11,"account_id":13,"currency_id":2,"balance":"15.00","amount_currency":"10.00"},
+    {"line_ref":"demo.retention","line_id":32,"tax_id":9,"repartition_id":12,"account_id":14,"currency_id":2,"balance":"-6","amount_currency":"-4"}
+  ],
+  "before": {
+    "bindings": {"account.move":{"demo.bill":20},"account.move.line":{"demo.charge":31,"demo.retention":32}},
+    "document": {"id":20,"company_id":1,"currency_id":2,"move_type":"in_invoice","state":"draft","line_ids":[30,31,32],"issued_tax_items":null},
+    "lines": [
+      {"id":30,"move_id":20,"company_id":1,"display_type":"product"},
+      {"id":31,"move_id":20,"company_id":1,"display_type":"tax","currency_id":2,"tax_line_id":8,"tax_repartition_line_id":11,"account_id":13,"balance":15,"amount_currency":10,"analytic_account_id":null,"analytic_distribution":null},
+      {"id":32,"move_id":20,"company_id":1,"display_type":"tax","currency_id":2,"tax_line_id":9,"tax_repartition_line_id":12,"account_id":14,"balance":-6,"amount_currency":-4,"analytic_account_id":41,"analytic_distribution":{"41":100}}
+    ]
+  },
+  "after": {
+    "bindings": {"account.move":{"demo.bill":20},"account.move.line":{"demo.charge":31,"demo.retention":32}},
+    "document": {
+      "id":20,"company_id":1,"currency_id":2,"move_type":"in_invoice","state":"draft","line_ids":[30,31,32],
+      "issued_tax_items": {
+        "company_id":1,"currency_id":2,"document_ref":"demo.bill","move_type":"in_invoice",
+        "items": [
+          {"line_ref":"demo.charge","line_id":31,"tax_id":8,"repartition_id":11,"account_id":13,"currency_id":2,"balance":"15","amount_currency":"10","analytic":null,"distribution":null},
+          {"line_ref":"demo.retention","line_id":32,"tax_id":9,"repartition_id":12,"account_id":14,"currency_id":2,"balance":"-6","amount_currency":"-4","analytic":41,"distribution":{"41":100}}
+        ]
+      }
+    },
+    "lines": [
+      {"id":30,"move_id":20,"company_id":1,"display_type":"product"},
+      {"id":31,"move_id":20,"company_id":1,"display_type":"tax","currency_id":2,"tax_line_id":8,"tax_repartition_line_id":11,"account_id":13,"balance":15,"amount_currency":10,"analytic_account_id":null,"analytic_distribution":null},
+      {"id":32,"move_id":20,"company_id":1,"display_type":"tax","currency_id":2,"tax_line_id":9,"tax_repartition_line_id":12,"account_id":14,"balance":-6,"amount_currency":-4,"analytic_account_id":41,"analytic_distribution":{"41":100}}
+    ]
+  }
+}

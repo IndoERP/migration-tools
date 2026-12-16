@@ -1,0 +1,49 @@
+{
+  "kind": "purchase_bill_origins",
+  "target_generation": "demo-qa-1",
+  "company": 5,
+  "currency_id": 9,
+  "document_ref": "sample.bill",
+  "document_id": 8,
+  "items": [
+    {"external_id":"sample.goods","target_id":21,"quantity":"2.00","purchase_ref":"sample.purchase","purchase_id":31},
+    {"external_id":"sample.freight","target_id":22,"quantity":"1"},
+    {"external_id":"sample.header","target_id":23,"quantity":"0","display_type":"line_section","purchase_ref":"sample.section","purchase_id":32}
+  ],
+  "before": {
+    "bindings": {
+      "account.move":{"sample.bill":8},
+      "account.move.line":{"sample.goods":21,"sample.freight":22,"sample.header":23},
+      "purchase.order.line":{"sample.purchase":31,"sample.section":32}
+    },
+    "document": {
+      "id":8,"company_id":5,"move_type":"in_invoice","state":"posted","currency_id":9,
+      "line_ids":[21,22,23,24,25],"invoice_line_ids":[21,22,23,25],"amount_total":"240.10"
+    },
+    "lines": [
+      {"id":21,"move_id":8,"company_id":5,"display_type":"product","quantity":2,"purchase_source_line_id":false},
+      {"id":22,"move_id":8,"company_id":5,"display_type":"product","quantity":"1.0","purchase_source_line_id":null},
+      {"id":23,"move_id":8,"company_id":5,"display_type":"line_section","quantity":0,"purchase_source_line_id":false},
+      {"id":24,"move_id":8,"company_id":5,"display_type":"payment_term"},
+      {"id":25,"move_id":8,"company_id":5,"display_type":"line_note"}
+    ]
+  },
+  "after": {
+    "bindings": {
+      "account.move":{"sample.bill":8},
+      "account.move.line":{"sample.goods":21,"sample.freight":22,"sample.header":23},
+      "purchase.order.line":{"sample.purchase":31,"sample.section":32}
+    },
+    "document": {
+      "id":8,"company_id":5,"move_type":"in_invoice","state":"posted","currency_id":9,
+      "line_ids":[25,24,23,22,21],"invoice_line_ids":[23,21,22,25],"amount_total":240.1
+    },
+    "lines": [
+      {"id":23,"move_id":8,"company_id":5,"display_type":"line_section","quantity":0,"purchase_source_line_id":32},
+      {"id":22,"move_id":8,"company_id":5,"display_type":"product","quantity":1,"purchase_source_line_id":false},
+      {"id":21,"move_id":8,"company_id":5,"display_type":"product","quantity":"2","purchase_source_line_id":31},
+      {"id":24,"move_id":8,"company_id":5,"display_type":"payment_term"},
+      {"id":25,"move_id":8,"company_id":5,"display_type":"line_note"}
+    ]
+  }
+}

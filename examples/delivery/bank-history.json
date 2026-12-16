@@ -1,0 +1,62 @@
+{
+  "kind": "bank_history",
+  "company": 1,
+  "target_generation": "example-1",
+  "originals": [
+    {
+      "line_ref": "sample.bank", "line_id": 2, "move_ref": "sample.move", "move_id": 3,
+      "liquidity_ref": "sample.cash", "liquidity_id": 4, "currency_id": 5, "bank_partner_id": null,
+      "date": "2026-03-03", "signed_amount": "-32.05", "reconciled": false,
+      "suspense_ref": "sample.suspense", "suspense_id": 6
+    },
+    {
+      "line_ref": "sample.cleared", "line_id": 12, "move_ref": "sample.posted", "move_id": 13,
+      "liquidity_ref": "sample.deposit", "liquidity_id": 14, "currency_id": 5, "bank_partner_id": 15,
+      "date": "2026-03-04", "signed_amount": "9007199254740993.01", "reconciled": true
+    }
+  ],
+  "before": {
+    "bindings": {
+      "account.bank.statement.line": {"sample.bank": 2, "sample.cleared": 12},
+      "account.move": {"sample.move": 3, "sample.posted": 13},
+      "account.move.line": {"sample.cash": 4, "sample.suspense": 6, "sample.deposit": 14}
+    },
+    "lines": [
+      {
+        "id": 2, "company_id": 1, "currency_id": 5, "partner_id": false, "date": "2026-03-03",
+        "amount": "-32.050", "move_id": false, "is_reconciled": false, "history_adoption": null
+      },
+      {
+        "id": 12, "company_id": 1, "currency_id": 5, "partner_id": 15, "date": "2026-03-04",
+        "amount": "9007199254740993.01", "move_id": false, "is_reconciled": false, "history_adoption": null
+      }
+    ]
+  },
+  "after": {
+    "bindings": {
+      "account.bank.statement.line": {"sample.bank": 2, "sample.cleared": 12},
+      "account.move": {"sample.move": 3, "sample.posted": 13},
+      "account.move.line": {"sample.cash": 4, "sample.suspense": 6, "sample.deposit": 14}
+    },
+    "lines": [
+      {
+        "id": 2, "company_id": 1, "currency_id": 5, "partner_id": false, "date": "2026-03-03",
+        "amount": "-32.05", "move_id": 3, "is_reconciled": false,
+        "history_adoption": {
+          "line_ref": "sample.bank", "move_ref": "sample.move", "liquidity_ref": "sample.cash",
+          "liquidity_item": 4, "suspense_ref": "sample.suspense", "suspense_item": 6,
+          "user_id": 1, "adopted_at": "2026-03-31T16:00:00Z"
+        }
+      },
+      {
+        "id": 12, "company_id": 1, "currency_id": 5, "partner_id": 15, "date": "2026-03-04",
+        "amount": "9007199254740993.01", "move_id": 13, "is_reconciled": true,
+        "history_adoption": {
+          "line_ref": "sample.cleared", "move_ref": "sample.posted", "liquidity_ref": "sample.deposit",
+          "liquidity_item": 14, "suspense_ref": null, "suspense_item": null,
+          "user_id": 1, "adopted_at": "2026-03-31T16:00:00Z"
+        }
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 //! ERPForAll JSON-2 target. One request is scoped to one explicit company.
 //! Only the operator can authorize writes. A lost response requires read-back.
+mod history;
 use crate::{Request, identifier, secret, service_url};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,6 +204,16 @@ impl<'a> Target<'a> {
             }
             "ids" => self.ids(model, &req.ids),
             "records" => self.records(model, &req.ids, &req.fields),
+            "restore-open-allocations" | "verify-open-allocations"
+                if model == "account.partial.reconcile" =>
+            {
+                self.open_allocations(req)
+            }
+            "restore-private-counterparty" | "verify-private-counterparty"
+                if model == "res.partner" =>
+            {
+                self.archived_party(req)
+            }
             "call" | "load" => {
                 let key = match &req.key {
                     Value::Null => None,

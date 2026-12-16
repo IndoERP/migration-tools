@@ -21,11 +21,11 @@ const STOP: &str =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Unattempted draft only. The caller still needs separate write approval.
+    /// Unattempted plan only. The caller still needs separate write approval.
     Planned,
-    /// A posted read-back after the original draft fits the plan.
+    /// A fresh read-back matches the plan and receipt.
     Verified,
-    /// An existing posting already carries the required receipt. Skip it.
+    /// The destination already carries the required receipt. Skip it.
     Existing,
 }
 
@@ -270,6 +270,26 @@ pub(super) fn digest(mut data: Value) -> Checked<String> {
     Ok(format!("{:x}", h.finalize()))
 }
 
+// An attempt can be resolved only by a matching independent receipt.
+// Never allow an interrupted or stale packet to become a fresh plan.
+pub(super) fn checkpoint(
+    data: &Value,
+    plan_sha256: &str,
+    receipt_sha256: Option<&str>,
+) -> Checked<()> {
+    if let Some(cp) = data.get("checkpoint") {
+        if cp["plan_sha256"] != plan_sha256 || receipt_sha256.is_none() {
+            return Err(STOP);
+        }
+        match cp["state"].as_str() {
+            Some("attempted") if cp.get("receipt_sha256").is_none() => {}
+            Some("verified") if cp["receipt_sha256"].as_str() == receipt_sha256 => {}
+            _ => return Err(STOP),
+        }
+    }
+    Ok(())
+}
+
 /// Recompute the mapped action and compare independent read-backs. A previous
 /// attempt without a complete posted receipt never becomes a new draft plan.
 pub fn plan(data: &Value) -> Result<Plan, &'static str> {
@@ -327,16 +347,7 @@ pub fn plan(data: &Value) -> Result<Plan, &'static str> {
         (Decision::Planned, None)
     };
     let receipt_sha256 = receipt.cloned().map(digest).transpose()?;
-    if let Some(cp) = data.get("checkpoint") {
-        if cp["plan_sha256"] != plan_sha256 || receipt_sha256.is_none() {
-            return Err(STOP);
-        }
-        match cp["state"].as_str() {
-            Some("attempted") if cp.get("receipt_sha256").is_none() => {}
-            Some("verified") if cp["receipt_sha256"].as_str() == receipt_sha256.as_deref() => {}
-            _ => return Err(STOP),
-        }
-    }
+    checkpoint(data, &plan_sha256, receipt_sha256.as_deref())?;
     Ok(Plan {
         company,
         action,
