@@ -1,5 +1,6 @@
 //! Company-level checks over the resolved profile and optional mapped rows.
 //! The profile contains only local controls. No network or posting operations.
+mod contracts;
 mod documents;
 #[cfg(test)]
 mod tests;
@@ -329,6 +330,7 @@ pub(super) fn validate(
         .get("staged")
         .map(|v| v.as_object().filter(|o| !o.is_empty()).ok_or(EVIDENCE))
         .transpose()?;
+    let contracts = contracts::policies(config, entities, staged.is_some())?;
     let mut targets = HashSet::new();
     let companies = config["companies"].as_array();
     if staged.is_none()
@@ -402,6 +404,9 @@ pub(super) fn validate(
             catalog(&data, &config["cutover"])?;
             if let Some(directory) = &directory {
                 directory.check(&data)?;
+            }
+            if let Some(policies) = contracts {
+                contracts::check(&data, policies, &c["source"])?;
             }
             Some(data)
         } else {

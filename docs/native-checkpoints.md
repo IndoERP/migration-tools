@@ -118,6 +118,7 @@ For other mapped data, follow the field names in the corresponding built-in prof
 | [Opening trade](../src/erp_migrate/profiles/opening-trade.yaml) | Include the order evidence alias and target `currency` ID alongside `rows`. | Quantities to fulfil and bill must agree. Open sales must use the company's currency. |
 | [Simple catalog](../src/erp_migrate/profiles/odoo-catalog.yaml) | Retain each template's source `id` and include variant evidence when configured. | Each template needs one variant. An archived child may be hidden from the visible variant count. |
 | [Employee directory](../src/erp_migrate/profiles/odoo-employees.yaml) | For employees and departments, retain `id` and `parent_id`. Include `manager_id` for departments and `work_email` when available for employees. Use null for an empty relationship. | Company membership, unique source keys, parent cycles, department managers and duplicate work addresses. |
+| [Indonesian contracts](native-contracts.md) | Keep the source contract fields and reviewed settings by source company alongside staged contracts. | Compare 16 settings, including eligibility flags, dates, identifiers and exact amounts. |
 
 Each referenced tax entry needs `company_id`, `amount_type` set to `percent`, `amount`, `type_tax_use` set to `sale` or `purchase`, and both `price_include` and `include_base_amount` set to false. Studio rounds the discounted amount and VAT separately at the provided currency step, with ties rounded up.
 
