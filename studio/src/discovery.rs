@@ -6,8 +6,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 
 const INVALID: &str = "Invalid discovery response. Check the helper version.";
-const UNAVAILABLE: &str =
-    "Discovery helper unavailable. Install erp-migrate-discover or use the application bundle.";
+const UNAVAILABLE: &str = "Cannot start Studio metadata inspection. Check the application bundle.";
 const FAILED: &str = "Discovery failed. Check the connection and read permissions.";
 const LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -66,27 +65,13 @@ fn parse(bytes: &[u8]) -> Result<Metadata, String> {
     })
 }
 
-fn executable() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("ERP_MIGRATION_DISCOVERY") {
-        let file = PathBuf::from(path);
-        if !file.is_absolute() || !file.is_file() {
-            return Err(UNAVAILABLE.into());
-        }
-        return Ok(file);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        let bundled = parent.join("../Resources/erp-discover");
-        if bundled.is_file() {
-            return Ok(bundled);
-        }
-    }
-    Ok("erp-migrate-discover".into())
-}
-
-fn query(mut request: Vec<u8>, cancel: Arc<AtomicBool>) -> Result<Metadata, String> {
-    let mut command = Command::new(executable()?);
+fn query(
+    mut request: Vec<u8>,
+    cancel: Arc<AtomicBool>,
+    timeout: Duration,
+) -> Result<Metadata, String> {
+    let mut command = Command::new(std::env::current_exe().map_err(|_| UNAVAILABLE)?);
+    command.arg("--discover-stdio");
     for (key, _) in std::env::vars_os() {
         let uppercase = key.to_string_lossy().to_ascii_uppercase();
         if uppercase.starts_with("PG") || uppercase.ends_with("_PROXY") {
@@ -123,7 +108,7 @@ fn query(mut request: Vec<u8>, cancel: Arc<AtomicBool>) -> Result<Metadata, Stri
     });
     let started = Instant::now();
     loop {
-        if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(120) {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Discovery cancelled or timed out.".into());
@@ -608,9 +593,10 @@ impl Discovery {
         self.error.clear();
         let stop = Arc::new(AtomicBool::new(false));
         let token = stop.clone();
+        let timeout = Duration::from_secs(if self.kind == "backup" { 310 } else { 120 });
         self.pending = Some(Request {
             stop,
-            worker: std::thread::spawn(move || query(request, token)),
+            worker: std::thread::spawn(move || query(request, token, timeout)),
         });
     }
 

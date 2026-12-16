@@ -110,6 +110,7 @@ fn details(n: &Node) -> (String, String) {
         "filter" => "Exact match".into(),
         "rename" => "Rename".into(),
         "required" => "Non-empty".into(),
+        "lookup" => "By company_id".into(),
         "select" => format!("{} fields", n.key.split(',').count()),
         _ => match n.value.as_str() {
             "" | "," => "Comma delimited".into(),

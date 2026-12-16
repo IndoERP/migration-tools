@@ -10,6 +10,11 @@ eframe = { version = "0.37", default-features = false, features = ["default_font
 erp-flow-core = { path = "../flow-core" }
 rfd = "0.16"
 serde_json = "1"
+sha2 = "0.10.9"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
+serde = { version = "1", features = ["derive"] }
 
 [profile.dev]
 debug = 0

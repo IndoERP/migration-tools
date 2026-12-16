@@ -1,6 +1,8 @@
 //! Visual editor for local, versioned migration jobs.
 use eframe::egui::{self, *};
-use erp_flow_core::{Field, Job, Link, Mapping, Node, Stats, input_headers, run, validate};
+use erp_flow_core::{
+    Audit, Field, Job, Link, Mapping, Node, Stats, audit, input_headers, run, validate,
+};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -16,6 +18,10 @@ mod canvas;
 mod catalog;
 mod discovery;
 mod mapper;
+mod mcp;
+mod native_discovery;
+mod projects;
+mod review;
 
 const fn color(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -37,8 +43,8 @@ const LILAC: Color32 = color(190, 160, 255);
 const GOLD: Color32 = color(247, 190, 104);
 const DANGER: Color32 = color(255, 132, 134);
 const SUCCESS: Color32 = color(113, 220, 173);
-const TYPES: [&str; 7] = [
-    "csv", "filter", "required", "rename", "select", "module", "output",
+const TYPES: [&str; 8] = [
+    "csv", "filter", "required", "rename", "select", "lookup", "module", "output",
 ];
 fn spec(
     kind: &str,
@@ -55,6 +61,13 @@ fn spec(
         "required" => ("!", "Require value", GOLD, "Required column", ""),
         "rename" => ("Aa", "Rename field", LILAC, "Original column", "New column"),
         "select" => ("||", "Select fields", BLUE, "Columns in output order", ""),
+        "lookup" => (
+            "ID",
+            "Company lookup",
+            BLUE,
+            "Reference column",
+            "Crosswalk CSV",
+        ),
         "module" => ("MAP", "Module mapping", MINT, "Target model", ""),
         "output" => ("OUT", "CSV output", MINT, "Destination file", "Delimiter"),
         _ => ("?", "Unknown", GOLD, "Key", "Value"),
@@ -127,14 +140,23 @@ fn num(n: u64) -> String {
     }
     out
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Mode {
+    Validate,
+    Audit,
+    Export,
+}
+
 struct Task {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Stats>>,
-    thread: std::thread::JoinHandle<Result<Stats, String>>,
+    thread: std::thread::JoinHandle<Result<Audit, String>>,
     since: Instant,
-    dry: bool,
+    mode: Mode,
 }
 struct Studio {
+    projects: projects::Projects,
+    canvas_project: Option<PathBuf>,
     job: Job,
     editor: Option<mapper::Editor>,
     discovery: Option<discovery::Discovery>,
@@ -155,7 +177,9 @@ struct Studio {
     task: Option<Task>,
     stats: Stats,
     elapsed: Duration,
-    last_dry: bool,
+    mode: Mode,
+    report: Option<Audit>,
+    panel: Option<review::PanelKind>,
     library_query: String,
     hide_library: bool,
     hide_inspector: bool,
@@ -163,6 +187,8 @@ struct Studio {
 impl Studio {
     fn new() -> Self {
         Self {
+            projects: projects::Projects::new(),
+            canvas_project: None,
             job: sample(),
             editor: None,
             discovery: None,
@@ -183,7 +209,9 @@ impl Studio {
             task: None,
             stats: Stats::default(),
             elapsed: Duration::ZERO,
-            last_dry: true,
+            mode: Mode::Validate,
+            report: None,
+            panel: None,
             library_query: String::new(),
             hide_library: false,
             hide_inspector: false,
@@ -205,7 +233,9 @@ impl Studio {
         self.stats = Stats::default();
         self.elapsed = Duration::ZERO;
         self.error = false;
-        self.last_dry = true;
+        self.mode = Mode::Validate;
+        self.report = None;
+        self.panel = None;
         self.dirty = true;
         self.status = "Edited · Validate the job before export".into()
     }
@@ -235,16 +265,18 @@ impl Studio {
                 .show()
                 == rfd::MessageDialogResult::Yes
     }
-    fn open(&mut self, path: PathBuf) {
+    fn open(&mut self, path: PathBuf) -> bool {
         if self.task.is_some() {
-            return;
+            return false;
         }
         let Ok(job) = read_job(&path) else {
-            return self.fail("Cannot open this job. Check version, node types and layout.");
+            self.fail("Cannot open this job. Check version, node types and layout.");
+            return false;
         };
         if !self.confirm() {
-            return;
+            return false;
         }
+        self.canvas_project = self.projects.member(&path);
         self.path = Some(path);
         self.example = None;
         self.job = job;
@@ -256,9 +288,17 @@ impl Studio {
         self.fit = true;
         self.dirty = false;
         self.status = "Opened · Paths are relative to the job file".into();
+        true
+    }
+    fn temporary(&self) -> bool {
+        self.example.is_some()
+            || self
+                .path
+                .as_deref()
+                .is_some_and(|p| self.projects.is_demo(p))
     }
     fn save(&mut self, as_copy: bool) {
-        let path = if as_copy || self.path.is_none() {
+        let path = if as_copy || self.path.is_none() || self.temporary() {
             rfd::FileDialog::new()
                 .set_file_name("pipeline.json")
                 .add_filter("Job", &["json"])
@@ -267,16 +307,25 @@ impl Studio {
             self.path.clone()
         };
         let Some(path) = path else { return };
+        if self.projects.is_demo(&path) {
+            return self.fail("Save a permanent copy outside the temporary sample.");
+        }
         if path.extension().is_none_or(|e| e != "json") {
             return self.fail("Choose a JSON file.");
+        }
+        if path.to_string_lossy().ends_with(".studio.json")
+            || path.to_string_lossy().ends_with(".receipt.json")
+        {
+            return self.fail("Choose a workflow file, not a project or receipt.");
         }
         if write_job(&path, &self.job).is_err() {
             return self.fail("Cannot save the job. Check the folder permissions.");
         }
         if self.path.as_ref() != Some(&path) {
-            self.stats = Stats::default();
-            self.elapsed = Duration::ZERO
+            self.canvas_project = self.projects.member(&path);
+            self.changed();
         }
+        self.projects.saved(&path);
         self.path = Some(path);
         self.example = None;
         self.dirty = false;
@@ -358,7 +407,7 @@ impl Studio {
         }
     }
 
-    fn start(&mut self, dry: bool) {
+    fn start(&mut self, mode: Mode) {
         if self.task.is_some() {
             return;
         }
@@ -368,6 +417,24 @@ impl Studio {
         let Some(root) = self.root().map(Path::to_owned) else {
             return self.fail("Save the job first to set its working folder.");
         };
+        let binding = if mode == Mode::Export
+            && let Some(path) = &self.path
+            && let Some(project) = self
+                .projects
+                .member(path)
+                .or_else(|| self.canvas_project.clone())
+        {
+            if self.dirty
+                || !read_job(path).is_ok_and(|job| {
+                    serde_json::to_vec(&job).ok() == serde_json::to_vec(&self.job).ok()
+                })
+            {
+                return self.fail("Save edits or reopen the changed workflow before export.");
+            }
+            Some((project, path.clone()))
+        } else {
+            None
+        };
         let job = self.job.clone();
         let progress = Arc::new(Mutex::new(Stats::default()));
         let shared = progress.clone();
@@ -375,32 +442,43 @@ impl Studio {
         let stop = cancel.clone();
         self.stats = Stats::default();
         self.error = false;
-        self.status = if dry {
-            "Validating rows · No output file"
-        } else {
-            "Running · Streaming rows"
+        self.elapsed = Duration::ZERO;
+        self.report = None;
+        self.panel = None;
+        self.status = match mode {
+            Mode::Audit => "Auditing data quality · No output file",
+            Mode::Validate => "Validating rows · No output file",
+            Mode::Export => "Running · Streaming rows",
         }
         .into();
         let thread = std::thread::spawn(move || {
-            run(
-                &job,
-                &root,
-                dry,
-                |s| {
-                    if let Ok(mut snapshot) = shared.lock() {
-                        *snapshot = s.clone()
-                    }
-                },
-                &stop,
-            )
+            let update = |stats: &Stats| {
+                if let Ok(mut snapshot) = shared.lock() {
+                    snapshot.clone_from(stats);
+                }
+            };
+            if mode == Mode::Audit {
+                audit(&job, &root, update, &stop)
+            } else {
+                let stats = if let Some((project, path)) = binding {
+                    erp_flow_core::project::export_workflow(&project, &path, update, &stop)?
+                } else {
+                    run(&job, &root, mode == Mode::Validate, update, &stop)?
+                };
+                Ok(Audit {
+                    stats,
+                    rejected: 0,
+                    samples: Vec::new(),
+                })
+            }
         });
-        self.last_dry = dry;
+        self.mode = mode;
         self.task = Some(Task {
             thread,
             cancel,
             progress,
             since: Instant::now(),
-            dry,
+            mode,
         });
     }
     fn refresh(&mut self, ctx: &Context) {
@@ -414,18 +492,32 @@ impl Studio {
             return;
         }
         let Some(task) = self.task.take() else { return };
-        match task.thread.join() {
-            Ok(Ok(stats)) => {
-                self.stats = stats;
-                self.error = false;
-                self.status = if task.dry {
-                    "Validated · No output written"
-                } else if self.example.is_some() {
-                    "Sample finished · Temporary output available until close"
-                } else {
-                    "Completed · Output published"
+        let result = task.thread.join();
+        if task.mode == Mode::Export
+            && let Some(path) = self.path.as_deref()
+        {
+            self.projects.saved(path);
+        }
+        match result {
+            Ok(Ok(result)) => {
+                self.stats.clone_from(&result.stats);
+                self.error = result.rejected > 0;
+                self.status = match task.mode {
+                    Mode::Audit => {
+                        let summary = format!(
+                            "Audit complete · {} rejected · View report",
+                            num(result.rejected)
+                        );
+                        self.report = Some(result);
+                        self.panel = Some(review::PanelKind::Quality);
+                        summary
+                    }
+                    Mode::Validate => "Validated · No output written".into(),
+                    Mode::Export if self.temporary() => {
+                        "Sample finished · Temporary output available until close".into()
+                    }
+                    Mode::Export => "Completed · Output published".into(),
                 }
-                .into()
             }
             Ok(Err(msg)) => self.fail(&msg),
             Err(_) => self.fail("Worker stopped unexpectedly. Check the output folder."),
@@ -528,9 +620,15 @@ impl Studio {
             return self.fail("Choose a source inside the job folder.");
         };
         let relative = path.replace(std::path::MAIN_SEPARATOR, "/");
-        if self.job.nodes[index].key != relative {
+        let lookup = self.job.nodes[index].kind == "lookup";
+        let current = &self.job.nodes[index];
+        if relative != (if lookup { &current.value } else { &current.key }).as_str() {
             self.change();
-            self.job.nodes[index].key = relative;
+            if lookup {
+                self.job.nodes[index].value = relative;
+            } else {
+                self.job.nodes[index].key = relative;
+            }
         }
     }
 }
@@ -540,7 +638,8 @@ impl eframe::App for Studio {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             self.linking = None
         }
-        if ui.input(|i| i.viewport().close_requested()) && (self.task.is_some() || !self.confirm())
+        if ui.input(|i| i.viewport().close_requested())
+            && (self.task.is_some() || self.projects.busy() || !self.confirm())
         {
             ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
             if self.task.is_some() {
@@ -570,8 +669,14 @@ impl eframe::App for Studio {
             }
             return;
         }
+        if self.projects.visible {
+            self.project_screen(ui);
+            self.review_dialog(ui.ctx());
+            return;
+        }
         self.workspace(ui);
         self.open_path_dialog(ui.ctx());
+        self.review_dialog(ui.ctx());
     }
 }
 impl Studio {
@@ -643,6 +748,7 @@ fn module_headers(job: &Job, id: u32, root: &Path) -> Result<Vec<String>, String
         current = node.id;
     }
     let mut headers = input_headers(job, root)?;
+    let mut original_company = headers.iter().any(|h| h == "company_id");
     for node in upstream.into_iter().rev() {
         match node.kind.as_str() {
             "rename" => {
@@ -655,6 +761,9 @@ fn module_headers(job: &Job, id: u32, root: &Path) -> Result<Vec<String>, String
                     .iter()
                     .position(|s| s == &node.key)
                     .ok_or("Rename source is unavailable.")?;
+                if node.key == "company_id" && node.value != node.key {
+                    original_company = false;
+                }
                 headers[index].clone_from(&node.value);
             }
             "select" => {
@@ -667,6 +776,15 @@ fn module_headers(job: &Job, id: u32, root: &Path) -> Result<Vec<String>, String
                 }
                 headers = selected;
             }
+            "lookup" => {
+                if !original_company
+                    || !headers.iter().any(|h| h == "company_id")
+                    || !headers.contains(&node.key)
+                    || node.key == "company_id"
+                {
+                    return Err("Lookups need company_id and a reference column.".into());
+                }
+            }
             "filter" | "required" => {}
             _ => return Err("Review the upstream components.".into()),
         }
@@ -675,10 +793,7 @@ fn module_headers(job: &Job, id: u32, root: &Path) -> Result<Vec<String>, String
 }
 
 fn read_job(path: &Path) -> Result<Job, ()> {
-    if path.metadata().map_err(|_| ())?.len() > 1024 * 1024 {
-        return Err(());
-    }
-    let job: Job = serde_json::from_slice(&std::fs::read(path).map_err(|_| ())?).map_err(|_| ())?;
+    let job = erp_flow_core::project::load_job(path).map_err(|_| ())?;
     let mut ids = std::collections::HashSet::new();
     if job.version != 1
         || job.nodes.len() > 100
@@ -705,6 +820,24 @@ fn write_job(path: &Path, job: &Job) -> std::io::Result<()> {
     Ok(())
 }
 fn main() -> eframe::Result {
+    // A stdio client must never open a desktop window or receive GUI output.
+    let mut args = std::env::args_os().skip(1);
+    let flag = args.next();
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--discover-stdio")) {
+        native_discovery::serve();
+        return Ok(());
+    }
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        let Some(path) = args.next().filter(|_| args.next().is_none()) else {
+            eprintln!("Usage: erp-migration-studio --mcp /path/to/job.json|project.studio.json");
+            std::process::exit(2);
+        };
+        if let Err(reason) = mcp::serve(Path::new(&path)) {
+            eprintln!("{reason}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1360., 825.])

@@ -375,6 +375,19 @@ pub(super) fn glyph(ui: &Ui, center: Pos2, size: f32, name: &str, tint: Color32)
             (8, 10),
             (2, 3),
         ]),
+        "agents" => {
+            circle(10, 4, 2.5);
+            circle(4, 15, 2.5);
+            circle(16, 15, 2.5);
+            line(&[(10, 7), (10, 10), (4, 10), (4, 12)]);
+            line(&[(10, 10), (16, 10), (16, 12)]);
+        }
+        "audit" => {
+            rect(3, 2, 16, 18);
+            line(&[(6, 6), (13, 6)]);
+            line(&[(6, 10), (8, 10)]);
+            line(&[(8, 13), (11, 16), (18, 9)]);
+        }
         "map" | "module" => {
             rect(1, 3, 6, 8);
             rect(14, 12, 19, 17);
@@ -392,7 +405,7 @@ pub(super) fn glyph(ui: &Ui, center: Pos2, size: f32, name: &str, tint: Color32)
                 line(&[(2, 12), (18, 12)]);
             }
         }
-        "key" => {
+        "key" | "lookup" => {
             circle(6, 7, 4.);
             line(&[(9, 10), (17, 18), (19, 16)]);
             line(&[(14, 15), (16, 13)]);

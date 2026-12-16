@@ -8,7 +8,7 @@ fn control(ui: &mut Ui, icon: &str, label: &str, help: &str, enabled: bool) -> b
         .clicked()
 }
 
-fn mark(ui: &mut Ui) {
+pub(super) fn mark(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
     let p = ui.painter();
     let point = |x: f32, y: f32| r.min + vec2(x, y);
@@ -55,7 +55,7 @@ impl Studio {
             .add_filter("Job", &["json"])
             .pick_file()
         {
-            self.open(p)
+            self.open(p);
         }
     }
     pub(super) fn open_path_dialog(&mut self, ctx: &Context) {
@@ -88,7 +88,7 @@ impl Studio {
         }
     }
     pub(super) fn shortcuts(&mut self, ui: &mut Ui) {
-        if self.task.is_some() || self.open_path.is_some() {
+        if self.task.is_some() || self.open_path.is_some() || self.panel.is_some() {
             return;
         }
         let pressed = |key, shift| {
@@ -116,8 +116,10 @@ impl Studio {
         } else if pressed(Key::F, false) {
             self.hide_library = false;
             ui.memory_mut(|mem| mem.request_focus(Id::unique("component-search")));
+        } else if pressed(Key::Enter, true) {
+            self.start(Mode::Audit)
         } else if pressed(Key::Enter, false) {
-            self.start(true)
+            self.start(Mode::Validate)
         } else if !ui.ctx().egui_wants_keyboard_input() {
             if pressed(Key::Z, true) || pressed(Key::Y, false) {
                 self.history(false)
@@ -147,7 +149,15 @@ impl Studio {
             ui.spacing_mut().item_spacing.x = 5.;
             mark(ui);
             ui.add_space(1.);
-            ui.label(RichText::new("Migration Studio").font(heading(15.)));
+            if control(
+                ui,
+                "layers",
+                "Projects",
+                "All workflows and steps",
+                self.task.is_none(),
+            ) {
+                self.projects.visible = true;
+            }
             ui.add_space(8.);
             ui.separator();
             let ready = self.task.is_none();
@@ -210,13 +220,21 @@ impl Studio {
                         .on_hover_text("Process rows and write a new CSV file")
                         .clicked()
                     {
-                        self.start(false)
+                        self.start(Mode::Export)
+                    }
+                    if tool(ui, "audit", "Audit", false)
+                        .on_hover_text(format!(
+                            "Find row issues across the whole file  ·  {cmd} Shift Enter"
+                        ))
+                        .clicked()
+                    {
+                        self.start(Mode::Audit)
                     }
                     if tool(ui, "check-circle", "Validate", false)
                         .on_hover_text(format!("Check all rows without writing  ·  {cmd} Enter"))
                         .clicked()
                     {
-                        self.start(true)
+                        self.start(Mode::Validate)
                     }
                 }
                 ui.separator();
@@ -228,11 +246,20 @@ impl Studio {
                     self.hide_library ^= true;
                     self.fit = true;
                 }
+                if control(
+                    ui,
+                    "agents",
+                    if roomy { "MCP" } else { "" },
+                    "Connect an AI agent to this saved job",
+                    ready,
+                ) {
+                    self.panel = Some(review::PanelKind::Agent);
+                }
                 if ui.available_width() > 130. {
                     ui.label(
                         RichText::new(if self.dirty {
                             "Unsaved changes"
-                        } else if self.example.is_some() {
+                        } else if self.temporary() {
                             "Sample job"
                         } else {
                             "Saved"
@@ -535,7 +562,7 @@ impl Studio {
             self.job.name = name;
         }
         ui.label(
-            RichText::new(if self.example.is_some() {
+            RichText::new(if self.temporary() {
                 "Temporary sample"
             } else if self.path.is_none() {
                 "Save to set the working folder"
@@ -599,7 +626,7 @@ impl Studio {
         } else {
             let mut k = node.key.clone();
             let mut v = node.value.clone();
-            let csv = node.kind == "csv";
+            let csv = matches!(node.kind.as_str(), "csv" | "lookup");
             let mut edited = field(ui, &key.to_ascii_uppercase(), &mut k);
             if !value.is_empty() {
                 ui.add_space(6.);
@@ -611,6 +638,9 @@ impl Studio {
                     "Choose a file inside the job folder. Leave the delimiter blank for comma."
                 }
                 "output" => "Use a new CSV filename. Existing files are protected.",
+                "lookup" => {
+                    "Match by the original company_id and reference. Use a CSV with company_id, source_id, external_id. The matched ID replaces this column."
+                }
                 "filter" => "Only exact matches pass. Other rows count as filtered.",
                 "select" => "Separate column names with commas. Order is preserved.",
                 "required" => "A blank value stops the job before publishing.",
@@ -667,7 +697,7 @@ impl Studio {
         });
     }
 
-    pub(super) fn footer(&self, ui: &mut Ui) {
+    pub(super) fn footer(&mut self, ui: &mut Ui) {
         let secs = self.elapsed.as_secs_f64();
         let running = self.task.is_some();
         let measured = secs > 0.;
@@ -684,7 +714,7 @@ impl Studio {
             ("filter", "Filtered", num(self.stats.filtered), LILAC),
             (
                 "output",
-                if self.last_dry {
+                if self.mode != Mode::Export {
                     "Candidates"
                 } else {
                     "Rows written"
@@ -718,7 +748,12 @@ impl Studio {
                 if measured { TEXT } else { DIM },
             );
         }
-        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+        let sense = if self.report.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), sense);
         let (icon, tint) = if self.error {
             ("alert", DANGER)
         } else if running {
@@ -740,11 +775,16 @@ impl Studio {
                 FontId::proportional(12.),
                 if self.error { DANGER } else { TEXT },
             );
+        if self.report.is_some() && res.clicked() {
+            self.panel = Some(review::PanelKind::Quality);
+        }
         res.on_hover_text(&self.status);
         p.text(
             r.right_center() - vec2(14., 0.),
             Align2::RIGHT_CENTER,
-            if self.last_dry {
+            if self.mode == Mode::Audit {
+                "Local  /  Quality audit"
+            } else if self.mode == Mode::Validate {
                 "Local  /  Validation"
             } else {
                 "Local  /  CSV export"
