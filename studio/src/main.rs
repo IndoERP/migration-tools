@@ -852,11 +852,18 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if flag.as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
-        let Some(path) = args.next().filter(|_| args.next().is_none()) else {
-            eprintln!("Usage: erp-migration-studio --mcp /path/to/job.json|project.studio.json");
-            std::process::exit(2);
+        let args = args.collect::<Vec<_>>();
+        let (path, checkpoint) = match args.as_slice() {
+            [path] => (path, None),
+            [path, option, file] if option == "--checkpoint" => (path, Some(Path::new(file))),
+            _ => {
+                eprintln!(
+                    "Usage: erp-migration-studio --mcp /path/to/job.json|project.studio.json [--checkpoint /absolute/path/to/checkpoint]"
+                );
+                std::process::exit(2);
+            }
         };
-        if let Err(reason) = mcp::serve(Path::new(&path)) {
+        if let Err(reason) = mcp::serve(Path::new(path), checkpoint) {
             eprintln!("{reason}");
             std::process::exit(1);
         }

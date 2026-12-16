@@ -67,8 +67,11 @@ Use **MCP** on the board for the saved project or on the canvas for just one sav
 | `studio_describe` | `{}` | Ordered workflows, technical targets and transforms without source rows |
 | `studio_validate` | `{"workflow": 1}` | Check the first workflow and stop on the first error |
 | `studio_audit` | `{"workflow": 2}` | Count accepted, filtered and rejected records for the second workflow and return up to 20 issue locations |
+| `studio_checkpoint` | `{}` | Recheck the operator-selected checkpoint and return `blocked` and aggregate `counts` when enabled |
 
-For a single job all three tools take `{}`. Only connect reviewed workflows. The server pins the saved definitions at startup, reads the current CSVs on each scan and supports cancellation. Restart the client after editing the project or mapping. A project session accepts 1–128 valid workflows and at most 4 MiB of job JSON in total. For larger projects select individual jobs. The client cannot submit paths, publish files, connect to an ERP or run arbitrary commands. Technical target names, counts and row positions may still be sensitive.
+To enable `studio_checkpoint`, append `"--checkpoint", "/private/project/ledger.sqlite"` to the launch arguments. Choose an absolute path to a regular SQLite ledger, identity map or JSON reconciliation control file with its sibling ledger. Each call reads the current file for the entire session. It accepts no path or workflow selector. A blocked result indicates unresolved, pending, incomplete or held work. An inspection error gives no clearance. Check the source, destination and business approvals separately before any replay, even when `blocked` is false.
+
+For a single job all tools take `{}`. Only connect reviewed workflows. The server pins the saved definitions at startup, reads the current CSVs on each scan and supports cancellation. Restart the client after editing the project or mapping. A project session accepts 1–128 valid workflows and at most 4 MiB of job JSON in total. For larger projects select individual jobs. The client cannot submit paths, publish files, connect to an ERP or run arbitrary commands. Technical target names, counts and row positions may still be sensitive.
 
 ## Work on the canvas
 

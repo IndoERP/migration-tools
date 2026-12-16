@@ -1,6 +1,7 @@
 //! Local stdio MCP. The operator pins a job or saved project at launch. A client cannot
 //! change paths, send mappings, publish files, or open a network connection.
 use erp_flow_core::{Job, Stats, audit, run, validate};
+use erp_migration_connectors::pipeline::legacy;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -37,8 +38,13 @@ const TOOLS: [(&str, &str); 3] = [
     ),
 ];
 
-pub fn serve(path: &Path) -> Result<(), String> {
-    let project = Project::open(path)?;
+const CHECKPOINT: &str = "studio_checkpoint";
+
+pub fn serve(path: &Path, checkpoint: Option<&Path>) -> Result<(), String> {
+    let mut project = Project::open(path)?;
+    if let Some(file) = checkpoint {
+        project.pin_checkpoint(file)?;
+    }
     session(&project, io::stdin().lock(), io::stdout())
         .map_err(|_| "Studio MCP transport closed".to_owned())
 }
@@ -46,6 +52,7 @@ pub fn serve(path: &Path) -> Result<(), String> {
 struct Project {
     workflows: Vec<Workflow>,
     manifest: bool,
+    checkpoint: Option<PathBuf>,
 }
 
 struct Workflow {
@@ -80,7 +87,37 @@ impl Project {
         Ok(Self {
             workflows,
             manifest,
+            checkpoint: None,
         })
+    }
+
+    fn pin_checkpoint(&mut self, file: &Path) -> Result<(), String> {
+        let invalid = "Expected an absolute path to a regular checkpoint file";
+        if !file.is_absolute() || !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(invalid.into());
+        }
+        self.checkpoint = Some(file.canonicalize().map_err(|_| invalid)?);
+        Ok(())
+    }
+
+    fn inspect_checkpoint(&self, cancel: &AtomicBool) -> Result<Value, String> {
+        let path = self.checkpoint.as_ref().ok_or("Missing checkpoint")?;
+        if path.canonicalize().as_ref().ok() != Some(path) {
+            return Err("Checkpoint path changed".into());
+        }
+        let totals = legacy::inspect_with_cancel(path, cancel)?;
+        Ok(json!({"blocked":totals.blocked(),"counts":totals}))
+    }
+
+    fn tools(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        TOOLS.into_iter().chain(self.checkpoint.is_some().then_some((
+            CHECKPOINT,
+            "Inspect the operator-pinned checkpoint. Returns aggregate counts and blockers only. This does not authorize replay.",
+        )))
+    }
+
+    fn needs_workflow(&self, tool: &str) -> bool {
+        self.manifest && matches!(tool, "studio_validate" | "studio_audit")
     }
 
     fn describe(&self) -> Value {
@@ -100,7 +137,7 @@ impl Project {
     // The wire protocol uses one-based ordinals. Never accept a filename,
     // mapping override or implicit first workflow in project mode.
     fn select(&self, tool: &str, args: Option<&Value>) -> Option<usize> {
-        if !self.manifest || tool == "studio_describe" {
+        if !self.needs_workflow(tool) {
             return args
                 .is_none_or(|a| a.as_object().is_some_and(|m| m.is_empty()))
                 .then_some(0);
@@ -195,11 +232,11 @@ impl Workflow {
 }
 
 fn tools(project: &Project) -> Value {
-    let entries: Vec<_> = TOOLS
-        .iter()
+    let entries: Vec<_> = project
+        .tools()
         .map(|(name, description)| {
             let mut schema = json!({"type":"object","properties":{},"additionalProperties":false});
-            if project.manifest && *name != "studio_describe" {
+            if project.needs_workflow(name) {
                 schema["required"] = json!(["workflow"]);
                 schema["properties"]["workflow"] = json!({
                     "type":"integer","minimum":1,"maximum":project.workflows.len(),
@@ -327,7 +364,7 @@ impl<W: Write> Channel<W> {
             "tools/list" if params.get("cursor").is_none() => tools(project),
             "tools/list" => return self.send(invalid()),
             "tools/call" => {
-                let Some(&(tool, _)) = TOOLS.iter().find(|(name, _)| params["name"] == *name)
+                let Some((tool, _)) = project.tools().find(|(name, _)| params["name"] == *name)
                 else {
                     return self.send(error(id, -32602, "Unknown Studio tool"));
                 };
@@ -389,6 +426,8 @@ fn execute(project: &Project, call: Call, channel: &Mutex<Channel<impl Write>>) 
     };
     let result = if call.tool == "studio_describe" {
         Ok(project.describe())
+    } else if call.tool == CHECKPOINT {
+        project.inspect_checkpoint(&call.cancel)
     } else {
         project.workflows[call.index]
             .scan(call.tool, progress, &call.cancel)
@@ -408,6 +447,8 @@ fn execute(project: &Project, call: Call, channel: &Mutex<Channel<impl Write>>) 
         Ok(data) => {
             json!({"isError":false,"content":[{"type":"text","text":data.to_string()}],"structuredContent":data})
         }
+        Err(_) if call.tool == CHECKPOINT => json!({"isError":true,"content":[{"type":"text",
+            "text":"Checkpoint inspection failed. Review the pinned evidence in Studio."}]}),
         Err(_) => json!({"isError":true,"content":[{"type":"text",
             "text":"Scan failed. Use studio_audit to check records, then inspect the local input and mapping in Studio."}]}),
     };

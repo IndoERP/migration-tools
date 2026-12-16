@@ -309,6 +309,76 @@ fn even_one_workflow_requires_an_explicit_project_ordinal_and_no_other_arguments
 }
 
 #[test]
+fn checkpoint_requires_an_operator_pin_and_accepts_no_client_selectors() {
+    let (dir, single) = project();
+    let file = dir.path().join("private.sqlite");
+    let mut p = Project::open(&manifest(dir.path(), &["job.json"])).unwrap();
+    for source in [&single, &p] {
+        assert_eq!(
+            exchange(source, &[call(CHECKPOINT)])[0]["error"]["code"],
+            -32602
+        );
+    }
+    for invalid in [Path::new("private.sqlite"), dir.path(), &file] {
+        assert!(p.pin_checkpoint(invalid).is_err());
+    }
+    assert!(!file.exists());
+    fs::write(&file, "private malformed checkpoint").unwrap();
+    p.pin_checkpoint(&file).unwrap();
+    let mut list = call(CHECKPOINT);
+    list["method"] = json!("tools/list");
+    let result = exchange(&p, &[list]);
+    let entry = &result[0]["result"]["tools"][3];
+    assert_eq!(entry["name"], CHECKPOINT);
+    assert_eq!(entry["inputSchema"]["properties"], json!({}));
+    assert_eq!(entry["annotations"]["readOnlyHint"], true);
+    for args in [
+        json!({"workflow":1}),
+        json!({"path":"private.sqlite"}),
+        json!(null),
+    ] {
+        let mut req = call(CHECKPOINT);
+        req["params"]["arguments"] = args;
+        assert_eq!(exchange(&p, &[req])[0]["error"]["code"], -32602);
+    }
+    let reply = exchange(&p, &[call(CHECKPOINT)]);
+    assert_eq!(reply[0]["result"]["isError"], true);
+    assert!(reply[0]["result"].get("structuredContent").is_none());
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "private malformed checkpoint"
+    );
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        exchange(&p, &[call(CHECKPOINT)])[0]["result"]["isError"],
+        true
+    );
+    assert!(!file.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_refuses_symlinks_at_startup_and_redirected_directories_during_scans() {
+    use std::os::unix::fs::symlink;
+    let (dir, mut p) = project();
+    let folder = dir.path().join("checkpoints");
+    let moved = dir.path().join("other");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("private.sqlite");
+    fs::write(&file, "private").unwrap();
+    let link = dir.path().join("linked.sqlite");
+    symlink(&file, &link).unwrap();
+    assert!(p.pin_checkpoint(&link).is_err());
+    p.pin_checkpoint(&file).unwrap();
+    fs::rename(&folder, &moved).unwrap();
+    symlink(&moved, &folder).unwrap();
+    assert_eq!(
+        p.inspect_checkpoint(&AtomicBool::new(false)).unwrap_err(),
+        "Checkpoint path changed"
+    );
+}
+
+#[test]
 fn project_refuses_empty_escaping_oversized_and_excessive_workflows() {
     let (dir, _) = project();
     let root = dir.path();

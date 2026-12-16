@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import shutil
+import sqlite3
+import subprocess
 
 import anyio
 from mcp import ClientSession, StdioServerParameters
@@ -47,6 +49,7 @@ def test_native_studio_mcp_is_pinned_and_read_only(tmp_path, project):
                 await client.initialize()
                 tools = (await client.list_tools()).tools
                 assert {"studio_describe", "studio_validate", "studio_audit"} <= {t.name for t in tools}
+                assert "studio_checkpoint" not in {t.name for t in tools}
                 assert all(t.annotations.readOnlyHint for t in tools)
 
                 async def call(name, *, error=False):
@@ -76,3 +79,63 @@ def test_native_studio_mcp_is_pinned_and_read_only(tmp_path, project):
 
     anyio.run(check)
     assert set(tmp_path.iterdir()) == {entry, path, data}
+
+
+def test_native_checkpoint_is_pinned_read_only_and_reads_current_counts(tmp_path):
+    executable = shutil.which("erp-migration-studio")
+    if not executable:
+        pytest.skip("erp-migration-studio is not installed")
+
+    job = tmp_path / "job.json"
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "examples/studio/custom.json", job)
+    entry = tmp_path / "private-project.studio.json"
+    entry.write_text(
+        json.dumps({"version": 1, "name": "private-name", "workflows": [job.name]}),
+        encoding="utf-8",
+    )
+    ledger = tmp_path / "private-ledger.sqlite"
+    with sqlite3.connect(ledger) as db:
+        db.execute("CREATE TABLE links(model TEXT, sid INTEGER, tid INTEGER)")
+    db.close()
+    launch = ["--mcp", str(entry), "--checkpoint"]
+    for invalid in ([], [ledger.name], [str(tmp_path)], [str(ledger), "--extra"]):
+        startup = subprocess.run(
+            [executable, *launch, *invalid], cwd=tmp_path, input=b"", capture_output=True, timeout=10
+        )
+        assert startup.returncode != 0 and not startup.stdout
+        assert b"private-" not in startup.stderr
+    server = StdioServerParameters(command=executable, args=[*launch, str(ledger)])
+
+    async def check():
+        with anyio.fail_after(15):
+            async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as client:
+                await client.initialize()
+                tools = (await client.list_tools()).tools
+                tool = next(t for t in tools if t.name == "studio_checkpoint")
+                assert tool.annotations.readOnlyHint
+                assert tool.inputSchema == {"type": "object", "properties": {}, "additionalProperties": False}
+
+                async def inspect(*, error=False):
+                    before = ledger.read_bytes()
+                    reply = await client.call_tool(tool.name, {})
+                    assert reply.isError is error
+                    assert "private-" not in reply.model_dump_json()
+                    assert ledger.read_bytes() == before
+                    return reply.structuredContent
+
+                empty = await inspect()
+                assert empty["blocked"] is True and empty["counts"]["incomplete"] == 1
+                with sqlite3.connect(ledger) as db:
+                    db.execute("INSERT INTO links VALUES ('private-model', -1, 403)")
+                db.close()
+                valid = await inspect()
+                assert valid["blocked"] is False
+                assert valid["counts"]["mappings"] == valid["counts"]["synthetic"] == 1
+                assert all(type(n) is int for n in valid["counts"].values())
+                with sqlite3.connect(ledger) as db:
+                    db.execute("INSERT INTO links VALUES ('private-model', -1, 404)")
+                db.close()
+                assert await inspect(error=True) is None
+
+    anyio.run(check)
+    assert set(tmp_path.iterdir()) == {entry, job, ledger}
