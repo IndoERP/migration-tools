@@ -76,6 +76,8 @@ fn business_results(ui: &mut Ui, m: &Meter) {
         ui,
         if m.online == Some("mail") {
             "SOURCE METADATA"
+        } else if m.online == Some("qa") {
+            "RECONCILIATION QA   /   READ ONLY"
         } else if m.online.is_some() {
             "LIVE READ-BACK"
         } else {
@@ -85,9 +87,10 @@ fn business_results(ui: &mut Ui, m: &Meter) {
     ui.add_space(4.);
     ui.horizontal_wrapped(|ui| {
         for r in &m.domains {
-            let label = domains::CHECKS
+            let label = domains::ONLINE
                 .iter()
-                .chain(domains::ONLINE.iter())
+                .filter(|_| m.online.is_some())
+                .chain(domains::CHECKS.iter())
                 .find(|(key, _)| *key == r.domain)
                 .unwrap()
                 .1;
@@ -111,6 +114,64 @@ fn business_results(ui: &mut Ui, m: &Meter) {
             });
         }
     });
+    for r in &m.domains {
+        if let Some(a) = &r.attribution {
+            ui.add_space(8.);
+            caption(ui, "HISTORICAL ACTIVITY");
+            ui.label(format!("{} components   ·   {} affect gross activity only   ·   {} affect closing balances",
+                num(a.components), num(a.gross_only), num(a.net)));
+            if a.unexplained_accounts == 0 && a.unexplained_partner_accounts == 0 {
+                ui.small(
+                    "Historical activity explains the differences. Book balances remain unchanged.",
+                );
+            } else {
+                ui.colored_label(
+                    GOLD,
+                    format!(
+                        "Unexplained movements in {} account groups and {} partner groups",
+                        num(a.unexplained_accounts),
+                        num(a.unexplained_partner_accounts)
+                    ),
+                );
+            }
+        }
+        if r.reasons.is_empty() {
+            continue;
+        }
+        ui.add_space(9.);
+        caption(
+            ui,
+            match r.domain.as_str() {
+                "approvals" => "APPROVAL EXCEPTIONS",
+                "ledger" => "DIFFERENCES BY REPORT",
+                _ => "UNRESOLVED DIFFERENCES",
+            },
+        );
+        ui.add_space(4.);
+        let mut reasons = r.reasons.iter().collect::<Vec<_>>();
+        reasons.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        let cols =
+            ((ui.available_width() / 240.).floor().clamp(1., 4.) as usize).min(reasons.len());
+        for row in reasons.chunks(cols) {
+            ui.columns(cols, |columns| {
+                for (column, &(key, count)) in columns.iter_mut().zip(row) {
+                    let Some(label) = domains::reason_label(&r.domain, key) else {
+                        continue;
+                    };
+                    frame()
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(column, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(num(*count)).font(heading(17.)).color(GOLD));
+                                ui.label(label);
+                            });
+                        });
+                }
+            });
+        }
+    }
 }
 
 fn review_summary(ui: &mut Ui, m: &Meter) {
@@ -644,12 +705,15 @@ impl Delivery {
                     if !verifier.destination_checks.is_empty() {
                         ui.menu_button("Live checks", |ui| {
                             for (key, label) in domains::ONLINE {
+                                let (action, hint) = if key == "qa" {
+                                    ("Run reconciliation QA".to_owned(), "Compare ledger and approval records in a local QA copy. No delivery or changes to the source or destination.")
+                                } else {
+                                    (format!("Verify {label}"), "Read records from the registered systems. No changes.")
+                                };
                                 if verifier.destination_checks.iter().any(|id| id == key)
                                     && ui
-                                        .button(format!("Verify {label}"))
-                                        .on_hover_text(
-                                            "Read records from the registered systems. No changes.",
-                                        )
+                                        .button(action)
+                                        .on_hover_text(hint)
                                         .clicked()
                                 {
                                     ui.close();

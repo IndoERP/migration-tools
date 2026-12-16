@@ -1,6 +1,7 @@
 //! Aggregate, read-only operator reports. A project file cannot enable live access.
 use super::*;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::BufRead;
 
 pub(super) const CHECKS: [(&str, &str); 7] = [
@@ -12,10 +13,12 @@ pub(super) const CHECKS: [(&str, &str); 7] = [
     ("approvals", "Approvals"),
     ("marketing", "Marketing"),
 ];
-pub(super) const ONLINE: [(&str, &str); 3] = [
+pub(super) const ONLINE: [(&str, &str); 5] = [
     ("files", "Files"),
     ("tickets", "Tickets"),
     ("approvals", "Approvals"),
+    ("ledger", "Ledger"),
+    ("qa", "Reconciliation QA"),
 ];
 pub(super) fn valid_online(keys: &[String]) -> bool {
     keys.len() <= ONLINE.len()
@@ -34,6 +37,60 @@ pub(super) struct Counts {
     pub exceptions: u64,
     pub inbox: Option<u64>,
     pub outbox: Option<u64>,
+    #[serde(default)]
+    pub reasons: BTreeMap<String, u64>,
+    pub attribution: Option<Attribution>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Attribution {
+    pub components: u64,
+    pub gross_only: u64,
+    pub net: u64,
+    pub unexplained_accounts: u64,
+    pub unexplained_partner_accounts: u64,
+}
+
+// Only render fixed, domain-specific labels. The operator must never supply
+// free text, document references or employee identities in a reason key.
+pub(super) fn reason_label(domain: &str, key: &str) -> Option<&'static str> {
+    Some(match (domain, key) {
+        ("approvals", "self_review") => "Self-approval",
+        ("approvals", "employee_unmapped") => "Unmapped employee",
+        ("approvals", "employee_inactive") => "Inactive employee",
+        ("approvals", "employee_unavailable") => "Employee unavailable",
+        ("approvals", "owner_without_user") => "No requester account",
+        ("approvals", "owner_identity") => "Requester identity",
+        ("approvals", "owner_access") => "Requester access",
+        ("approvals", "reviewer_identity") => "Reviewer identity",
+        ("approvals", "reviewer_access") => "Reviewer access",
+        ("approvals", "reviewer_mismatch") => "Reviewer mismatch",
+        ("approvals", "manager_mismatch") => "Manager mismatch",
+        ("ledger", "profit_loss") => "Profit and loss",
+        ("ledger", "balance_sheet") => "Balance sheet",
+        ("ledger", "trial_balance") => "Trial balance",
+        ("ledger", "partner_ledger") => "Partner ledger",
+        ("qa", "ledger") => "Ledger comparisons",
+        ("qa", "approvals") => "Approval assignments",
+        _ => return None,
+    })
+}
+
+impl Counts {
+    pub(super) fn summary(&self) -> Result<String, String> {
+        match (self.domain.as_str(), self.exceptions) {
+            ("qa", 0) => {
+                Ok("Reconciliation matched. This diagnostic does not authorize delivery.".into())
+            }
+            ("qa", _) => Err(
+                "Reconciliation QA did not pass. Review the differences before delivery.".into(),
+            ),
+            ("mail", _) => Ok("Mail checkpoint verified locally. No messages sent.".into()),
+            (_, 0) => Ok("Read-back complete. No destination changes.".into()),
+            _ => Ok("Differences found. No destination changes.".into()),
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +101,24 @@ struct Progress {
 
 fn parse(name: &str, bytes: &[u8]) -> Result<Counts, String> {
     let r: Counts = serde_json::from_slice(bytes).map_err(|_| FAIL)?;
+    if r.attribution.as_ref().is_some_and(|a| {
+        name != "ledger"
+            || r.exceptions == 0
+            || a.components == 0
+            || a.gross_only.checked_add(a.net) != Some(a.components)
+    }) {
+        return Err(FAIL.into());
+    }
+    if !r.reasons.is_empty() {
+        let total = r.reasons.iter().try_fold(0u64, |sum, (key, &n)| {
+            reason_label(name, key)?;
+            (n > 0).then_some(())?;
+            sum.checked_add(n)
+        });
+        if total != Some(r.exceptions) {
+            return Err(FAIL.into());
+        }
+    }
     let mail = match (r.inbox, r.outbox) {
         (Some(a), Some(b)) => {
             name == "mail" && a.checked_add(b).is_some_and(|sum| sum <= r.processed)
@@ -244,8 +319,11 @@ mod tests {
         assert!(valid_online(&[
             "files".into(),
             "tickets".into(),
-            "approvals".into()
+            "approvals".into(),
+            "ledger".into(),
+            "qa".into()
         ]));
+        assert!(!supported(&["qa".into()]));
         assert!(!valid_online(&["apply".into()]));
         assert!(!valid_online(&["payroll".into()]));
         assert!(!valid_online(&["files".into(), "files".into()]));
@@ -265,6 +343,75 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn read_only_qa_requires_complete_progress_and_zero_exceptions_to_match() {
+        let meter = Live::default();
+        let matched = data("qa");
+        let progress = json!({"done":4,"total":4});
+        let read = |result| {
+            let input = format!("{progress}\n{result}\n");
+            stream("qa", input.as_bytes(), &meter)
+        };
+        assert!(read(matched.clone()).unwrap().summary().is_ok());
+        let flags = json!({
+            "domain":"qa","processed":4,"exceptions":3,"status":"differences",
+            "reasons":{"ledger":1,"approvals":2}
+        });
+        let result = read(flags).unwrap();
+        assert!(result.summary().is_err());
+        assert_eq!(result.reasons["approvals"], 2);
+        let input = format!("{matched}\n");
+        assert!(stream("qa", input.as_bytes(), &meter).is_err());
+    }
+    #[test]
+    fn attribution_explains_activity_without_resolving_comparisons() {
+        let mut report = json!({"domain":"ledger","status":"differences","processed":8,"exceptions":2,
+            "attribution":{"components":5,"gross_only":4,"net":1,"unexplained_accounts":0,
+                "unexplained_partner_accounts":0}});
+        let parse_ledger = |v: &serde_json::Value| parse("ledger", v.to_string().as_bytes());
+        assert_eq!(parse_ledger(&report).unwrap().exceptions, 2);
+        report["attribution"]["text"] = json!("not allowed");
+        assert!(parse_ledger(&report).is_err());
+        report["attribution"]
+            .as_object_mut()
+            .unwrap()
+            .remove("text");
+        report["attribution"]["net"] = json!(u64::MAX);
+        assert!(parse_ledger(&report).is_err());
+        report["attribution"]["net"] = json!(2);
+        assert!(parse_ledger(&report).is_err());
+        report["attribution"]["net"] = json!(1);
+        report["domain"] = json!("approvals");
+        assert!(parse("approvals", report.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn only_bounded_domain_reasons_can_be_displayed() {
+        let mut report = data("ledger");
+        report["reasons"] = json!({"profit_loss":1});
+        let parsed = parse("ledger", report.to_string().as_bytes()).unwrap();
+        assert_eq!(parsed.reasons["profit_loss"], 1);
+        assert_eq!(
+            reason_label("ledger", "profit_loss"),
+            Some("Profit and loss")
+        );
+        for invalid in [
+            json!({"balance_sheet":2}),
+            json!({"profit_loss":1,"trial_balance":0}),
+            json!({"trial_balance":u64::MAX,"partner_ledger":2}),
+            json!({"owner_identity":1}),
+            json!({"unexpected":1}),
+            json!({"balance_sheet":"1"}),
+        ] {
+            report["reasons"] = invalid;
+            assert!(parse("ledger", report.to_string().as_bytes()).is_err());
+        }
+        report["domain"] = json!("approvals");
+        report["reasons"] = json!({"self_review":1});
+        assert!(parse("approvals", report.to_string().as_bytes()).is_ok());
+        report["domain"] = json!("qa");
+        assert!(parse("qa", report.to_string().as_bytes()).is_err());
     }
     #[test]
     fn incomplete_or_misdirected_summaries_are_not_shown() {

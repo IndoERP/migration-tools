@@ -456,15 +456,11 @@ impl Reviewer {
             return Err(ERROR.into());
         }
         let r = result.map_err(|_| ERROR)?;
+        let summary = r.summary();
         let mut m = lock(meter);
         m.domains.push(r);
         m.checking_domain = None;
-        Ok(if key == "mail" {
-            "Mail checkpoint verified locally. No messages sent."
-        } else {
-            "Read-back complete. No destination changes."
-        }
-        .into())
+        summary
     }
     pub(super) fn recovery(&self) -> Result<String, String> {
         if !self.domain_checks.iter().any(|key| key == "recovery")
@@ -714,6 +710,23 @@ fn operator_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconciliation_only_registration_cannot_run_a_writer() {
+        let reviewer: Reviewer = serde_json::from_value(serde_json::json!({
+            "project":"/demo", "executable":"/bin/example", "sha256":"a".repeat(64),
+            "destination_checks":["ledger","qa"]
+        }))
+        .unwrap();
+        assert!(domains::valid_online(&reviewer.destination_checks));
+        assert!(!reviewer.permits(0) && !reviewer.can_apply(0) && reviewer.target(0).is_none());
+        for name in ["verify-ledger", "verify-qa"] {
+            let cmd = reviewer.command(name).unwrap();
+            assert!(cmd.get_args().eq([name, "/demo"]));
+            assert!(cmd.get_envs().any(
+                |(key, value)| key == "STUDIO_READ_PROGRESS" && value.is_some_and(|v| v == "1")
+            ));
+        }
+    }
     #[test]
     fn source_check_requires_opt_in_without_granting_delivery() {
         let mut config = serde_json::json!({

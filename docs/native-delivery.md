@@ -169,13 +169,21 @@ names, and must never send mail. This action never runs through **Check all**.
 
 ### Online verification
 
-Add `"destination_checks": ["files", "tickets", "approvals"]` or a subset
+Add `"destination_checks": ["files", "tickets", "approvals", "ledger", "qa"]` or a subset
 to the same private registration to enable **Live checks**. Each menu item
 starts one read-only operation. **Check all** never starts these requests.
 Select **Verify Files** to verify ownership, content and access, **Verify
-Tickets** to verify completed service records, or **Verify Approvals** to
-compare current reviewer assignments. The reviewer owns the trusted endpoint
+Tickets** to verify completed service records, **Verify Approvals** to
+compare current reviewer assignments, or **Verify Ledger** to compare posted
+movements by report and cutoff against the source. The reviewer owns the trusted endpoint
 and company boundaries. A verification registration grants no delivery rights.
+
+**Run reconciliation QA** calls `verify-qa` for a read-only comparison of
+reports and reviewer assignments in an isolated local copy. The operator
+must clean up its copy before returning the final result. Studio waits for
+the operator to finish. Any difference fails this diagnostic and leaves
+the counts visible. A match does not issue a delivery receipt or grant
+permission to apply a packet.
 
 The reviewer receives `verify-<name> <absolute-project-path>` and
 `STUDIO_READ_PROGRESS=1`. Emit the same bounded progress stream used by mail
@@ -183,3 +191,31 @@ capture, followed by the aggregate result for that name. Never return
 addresses, IDs, attachments, ticket text or employee names. A nonzero exit,
 unexpected result, missing final count or changed scope invalidates the run.
 A completed comparison can report differences even when transport succeeded.
+
+To show the cause of each difference, include an optional `reasons` object
+in the result. Count each exception once. In a nonempty breakdown, counts
+must be positive integers that sum to `exceptions`. Use only the keys for the
+corresponding domain.
+
+| Domain | Reason keys |
+| --- | --- |
+| `ledger` | `profit_loss`, `balance_sheet`, `trial_balance`, `partner_ledger` |
+| `approvals` | `self_review`, `employee_unmapped`, `employee_inactive`, `employee_unavailable`, `owner_without_user`, `owner_identity`, `owner_access`, `reviewer_identity`, `reviewer_access`, `reviewer_mismatch`, `manager_mismatch` |
+| `qa` | `ledger`, `approvals` |
+
+A ledger result with differences can also include an `attribution` object.
+Report unsigned counts for `components`, `gross_only`, `net`,
+`unexplained_accounts` and `unexplained_partner_accounts`.
+The historical component count must equal the sum of gross-only and
+net-impact components. Measure the remaining movement by account and
+partner group after matching historical evidence independently of the
+current differences. Explaining all movements leaves the comparison
+status and exception counts unchanged.
+
+For example, this completed stream records a failed reconciliation with
+two report differences and one reviewer exception.
+
+```jsonl
+{"done":9,"total":9}
+{"domain":"qa","status":"differences","processed":9,"exceptions":3,"reasons":{"ledger":2,"approvals":1}}
+```
