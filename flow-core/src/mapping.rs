@@ -4,6 +4,7 @@ use crate::{error, RowError};
 use csv::StringRecord;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::fmt::Write;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -81,7 +82,9 @@ impl Mapping {
             }
             // Check configured defaults even if all source rows happen to be populated.
             if !field.fallback.is_empty() {
-                field.convert("", None).map_err(invalid)?;
+                field
+                    .convert("", None, &mut String::new())
+                    .map_err(invalid)?;
             }
         }
         Ok(())
@@ -124,7 +127,12 @@ fn valid_decimal(text: &str) -> bool {
 }
 
 impl Field {
-    fn convert(&self, source: &str, output: Option<&mut StringRecord>) -> Result<(), &'static str> {
+    fn convert(
+        &self,
+        source: &str,
+        output: Option<&mut StringRecord>,
+        scratch: &mut String,
+    ) -> Result<(), &'static str> {
         let trimmed = source.trim();
         let (raw, value) = if trimmed.is_empty() {
             (self.fallback.as_str(), self.fallback.trim())
@@ -142,6 +150,16 @@ impl Field {
             "copy" => raw,
             "trim" => value,
             "upper" | "lower" if output.is_none() => return Ok(()),
+            "upper" | "lower" if value.is_ascii() => {
+                scratch.clear();
+                scratch.push_str(value);
+                if self.transform == "upper" {
+                    scratch.make_ascii_uppercase();
+                } else {
+                    scratch.make_ascii_lowercase();
+                }
+                scratch.as_str()
+            }
             "upper" => {
                 formatted = value.to_uppercase();
                 &formatted
@@ -155,8 +173,9 @@ impl Field {
                 if output.is_none() {
                     return Ok(());
                 }
-                formatted = number.to_string();
-                &formatted
+                scratch.clear();
+                write!(scratch, "{number}").expect("writing into String");
+                scratch.as_str()
             }
             // Keep the original scale and precision. No floating-point conversion.
             "decimal" if valid_decimal(value) => value,
@@ -187,7 +206,11 @@ impl Field {
     }
 }
 
-pub(super) struct Projection<'a>(Vec<(&'a Field, Option<usize>)>);
+pub(super) struct Projection<'a> {
+    fields: Vec<(&'a Field, Option<usize>)>,
+    // Reuse the same allocation for every integer and ASCII case conversion.
+    scratch: String,
+}
 
 impl<'a> Projection<'a> {
     pub(super) fn compile(
@@ -210,11 +233,14 @@ impl<'a> Projection<'a> {
             };
             resolved.push((field, source));
         }
-        Ok(Self(resolved))
+        Ok(Self {
+            fields: resolved,
+            scratch: String::new(),
+        })
     }
 
     pub(super) fn apply(
-        &self,
+        &mut self,
         id: u32,
         row: &StringRecord,
         mut output: Option<&mut StringRecord>,
@@ -222,10 +248,10 @@ impl<'a> Projection<'a> {
         if let Some(record) = &mut output {
             record.clear();
         }
-        for (index, (field, column)) in self.0.iter().enumerate() {
+        for (index, (field, column)) in self.fields.iter().enumerate() {
             let raw = column.map_or("", |i| &row[i]);
             field
-                .convert(raw, output.as_deref_mut())
+                .convert(raw, output.as_deref_mut(), &mut self.scratch)
                 .map_err(|reason| RowError {
                     node: id,
                     field: Some(index),

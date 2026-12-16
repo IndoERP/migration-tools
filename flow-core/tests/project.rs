@@ -8,6 +8,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const MANIFEST: &str = "demo.studio.json";
 const RECEIPT: &str = "items/out.csv.receipt.json";
 
+#[test]
+fn live_phases_distinguish_streaming_from_receipt_counts() {
+    use erp_flow_core::project::{observe_project, Phase::*};
+    let f = Fixture::new();
+    let observe = |write, resume| {
+        let mut seen = Vec::new();
+        observe_project(
+            &f.file(),
+            write,
+            resume,
+            |i, phase, stats| {
+                if i == 0 {
+                    seen.push((phase, stats.written));
+                }
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        seen
+    };
+    assert_eq!(
+        observe(false, false),
+        [(Checking, 0), (Streaming, 0), (Streaming, 1)]
+    );
+    assert_eq!(
+        observe(true, false),
+        [(Checking, 0), (Streaming, 0), (Streaming, 1), (Sealing, 1)]
+    );
+    assert_eq!(
+        observe(true, true),
+        [(Checking, 0), (Verifying, 0), (Verifying, 1)]
+    );
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {

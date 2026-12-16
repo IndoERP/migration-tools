@@ -627,6 +627,15 @@ fn stream(
     }
     let (mut reader, headers, stamp) = open_input(input, &source)?;
     let mut plan = Plan::compile(&nodes, &headers, &root, cancel)?;
+    // Module projections already materialize fields in their final order.
+    // Selections can omit or reorder source columns and must keep the indexed path.
+    let whole_record = matches!(plan.steps.last(), Some((_, Step::Module(_), _)))
+        || (plan.columns.len() == headers.len()
+            && plan
+                .columns
+                .iter()
+                .enumerate()
+                .all(|(i, (_, col))| i == *col));
     let check_sources = |plan: &Plan| {
         if !stamp.matches(&file_path(&root, input, true)?) {
             return Err(error(input.id, "CSV input changed during the job"));
@@ -665,8 +674,12 @@ fn stream(
         match plan.apply(&mut row, &mut mapped, !dry_run) {
             Ok(true) => {
                 if let Some(w) = &mut writer {
-                    w.write_record(plan.columns.iter().map(|(_, i)| &row[*i]))
-                        .map_err(|_| write_error())?;
+                    if whole_record {
+                        w.write_byte_record(row.as_byte_record())
+                    } else {
+                        w.write_record(plan.columns.iter().map(|(_, i)| &row[*i]))
+                    }
+                    .map_err(|_| write_error())?;
                 }
                 stats.written += 1;
             }

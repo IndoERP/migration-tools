@@ -100,6 +100,27 @@ fn unordered_nodes_plan_and_stream_by_link_order() {
 }
 
 #[test]
+fn exporting_a_full_record_and_a_prefix_use_the_same_csv_escaping() {
+    for (selection, expected) in [
+        (
+            "id,active,name",
+            "id,active,name\n1,yes,\"A, B\"\n3,yes,\"long\nname\"\n",
+        ),
+        ("id,active", "id,active\n1,yes\n3,yes\n"),
+    ] {
+        let project = Project::new(GOOD);
+        let mut job = pipeline();
+        job.nodes[3].key = selection.into();
+        job.nodes[4].key = "id".into();
+        project.execute(&job, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(project.0.join("export.csv")).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn invalid_topologies_and_configuration_never_start() {
     let cases: &[fn(&mut Job)] = &[
         |j| j.version = 2,
@@ -412,8 +433,11 @@ fn typed_fields_preserve_precision_and_check_calendar_dates() {
         ("copy", "  004  ", "  004  "),
         ("trim", "  004  ", "004"),
         ("upper", "  book  ", "BOOK"),
+        ("upper", "Straße", "STRASSE"),
+        ("lower", "ΟΣ", "ος"),
         ("lower", "NAME", "name"),
         ("integer", "-002", "-2"),
+        ("integer", "-9223372036854775808", "-9223372036854775808"),
         (
             "decimal",
             "-98765432101234567890.000100",

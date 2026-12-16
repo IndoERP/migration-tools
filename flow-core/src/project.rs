@@ -344,13 +344,48 @@ fn check_completed(files: &BTreeMap<PathBuf, SourceStamp>) -> Result<(), String>
     Ok(())
 }
 
+/// Receipt verification replays saved counters. Only streaming measures rows
+/// processed in the current run. Sealing starts after atomic CSV publication.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Checking,
+    Streaming,
+    Verifying,
+    Sealing,
+}
+
 /// Execute a saved project in order. Progress indices are zero-based. Resume
 /// only skips a completed workflow after checking all its file fingerprints.
 pub fn run_project(
     path: &Path,
     write: bool,
     resume: bool,
-    progress: impl FnMut(usize, &Stats),
+    mut progress: impl FnMut(usize, &Stats),
+    cancel: &AtomicBool,
+) -> Result<Vec<WorkflowResult>, String> {
+    observe_project(
+        path,
+        write,
+        resume,
+        |index, phase, stats| {
+            // Preserve the snapshot contract for the CLI and existing consumers.
+            if phase != Phase::Sealing && (phase != Phase::Verifying || !stats.per_node.is_empty())
+            {
+                progress(index, stats);
+            }
+        },
+        cancel,
+    )
+}
+
+/// Like run_project, with the active phase for live monitors. Only a successful
+/// return confirms the complete run, including the final stability check.
+pub fn observe_project(
+    path: &Path,
+    write: bool,
+    resume: bool,
+    progress: impl FnMut(usize, Phase, &Stats),
     cancel: &AtomicBool,
 ) -> Result<Vec<WorkflowResult>, String> {
     execute_project(path, None, write, resume, progress, cancel)
@@ -369,7 +404,11 @@ pub fn export_workflow(
         Some(workflow),
         true,
         false,
-        |_, stats| progress(stats),
+        |_, phase, stats| {
+            if phase != Phase::Sealing {
+                progress(stats);
+            }
+        },
         cancel,
     )?
     .pop()
@@ -382,7 +421,7 @@ fn execute_project(
     selected: Option<&Path>,
     write: bool,
     resume: bool,
-    mut progress: impl FnMut(usize, &Stats),
+    mut progress: impl FnMut(usize, Phase, &Stats),
     cancel: &AtomicBool,
 ) -> Result<Vec<WorkflowResult>, String> {
     if resume && !write {
@@ -413,7 +452,7 @@ fn execute_project(
     let mut outputs = BTreeSet::new();
     let mut completed = BTreeMap::new();
     for index in range {
-        progress(index, &Stats::default());
+        progress(index, Phase::Checking, &Stats::default());
         let mut execute = || -> Result<WorkflowResult, String> {
             check_cancel(cancel)?;
             check_completed(&completed)?;
@@ -434,13 +473,20 @@ fn execute_project(
             if !outputs.insert(csv.clone()) {
                 return Err("Duplicate workflow output".into());
             }
+            let pair = write.then(|| receipt_pair(&csv)).transpose()?;
+            if let Some((_, true)) = &pair {
+                if !resume {
+                    return Err("Export already exists. Verify it with --resume".into());
+                }
+                progress(index, Phase::Verifying, &Stats::default());
+            }
             let mut stream = || {
                 let result = run(
                     &job,
                     base,
                     !write,
                     |stats| {
-                        progress(index, stats);
+                        progress(index, Phase::Streaming, stats);
                         // The last snapshot precedes atomic CSV publication. Stop
                         // the worker here if the saved configuration was edited.
                         if unchanged().is_err() {
@@ -452,17 +498,13 @@ fn execute_project(
                 unchanged()?;
                 result
             };
-            if !write {
+            let Some((receipt, skipped)) = pair else {
                 let stats = stream()?;
                 return Ok(WorkflowResult {
                     stats,
                     skipped: false,
                 });
-            }
-            let (receipt, skipped) = receipt_pair(&csv)?;
-            if skipped && !resume {
-                return Err("Export already exists. Verify it with --resume".into());
-            }
+            };
             let workflow = digest(&bytes);
             let sources = Fingerprint::inputs(&job, base, cancel)?;
             let inputs = sources.iter().map(|s| s.hash.clone()).collect::<Vec<_>>();
@@ -475,7 +517,7 @@ fn execute_project(
             let (stats, output, receipt_stamp) = if skipped {
                 let output = Fingerprint::read(csv, cancel)?;
                 let (stats, stamp) = Receipt::verify(&receipt, &workflow, &inputs, &output.hash)?;
-                progress(index, &stats);
+                progress(index, Phase::Verifying, &stats);
                 check_cancel(cancel)?;
                 stable()?;
                 output.check()?;
@@ -484,6 +526,7 @@ fn execute_project(
                 let stats = stream()?;
                 // Publication is the commit point. Finish the receipt before
                 // acknowledging cancellation between workflows.
+                progress(index, Phase::Sealing, &stats);
                 let output = Fingerprint::read(csv, &AtomicBool::new(false))?;
                 stable()?;
                 output.check()?;
