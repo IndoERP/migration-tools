@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Company-specific site references",
+  "nodes": [
+    {"id": 1, "kind": "csv", "x": 0, "y": 0, "key": "assets.csv", "value": ""},
+    {"id": 2, "kind": "lookup", "x": 230, "y": 0, "key": "site_key", "value": "sites.csv"},
+    {
+      "id": 3, "kind": "module", "x": 460, "y": 0, "key": "x_example.asset", "value": "",
+      "mapping": {
+        "module": "x_example",
+        "fields": [
+          {"source": "asset_code", "target": "external_id", "required": true},
+          {"source": "site_key", "target": "site_ref", "required": true},
+          {"source": "company_id", "target": "company_id", "required": true}
+        ]
+      }
+    },
+    {"id": 4, "kind": "output", "x": 690, "y": 0, "key": "assets-ready.csv", "value": ""}
+  ],
+  "links": [{"from": 1, "to": 2}, {"from": 2, "to": 3}, {"from": 3, "to": 4}]
+}

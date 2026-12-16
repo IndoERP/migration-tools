@@ -1,12 +1,15 @@
 //! Run a desktop flow relative to its job file, without opening a GUI.
-use erp_flow_core::{run, Job, Stats};
+use erp_flow_core::project::{load_job, run_project};
+use erp_flow_core::{audit, run};
 use serde_json::json;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
-const USAGE: &str = "Usage: erp-migration-run <job.json> [--write] [--events]";
+const USAGE: &str = "Usage: erp-migration-run <job.json> [--write] [--events]
+       erp-migration-run <job.json> --audit
+       erp-migration-run --project <file.studio.json> [--write [--resume]]";
 
 fn emit(stage: &str, entity: &str, count: u64, done: bool) {
     let event = json!({"stage":stage, "entity":entity, "count":count, "done":done});
@@ -14,14 +17,39 @@ fn emit(stage: &str, entity: &str, count: u64, done: bool) {
     let _ = writeln!(io::stdout().lock(), "{event}");
 }
 
-fn execute(path: &Path, write: bool, events: bool) -> Result<Stats, String> {
-    let file = std::fs::File::open(path).map_err(|_| "Cannot open the job file")?;
-    let job: Job =
-        serde_json::from_reader(io::BufReader::new(file)).map_err(|_| "Invalid job JSON")?;
+#[derive(Default)]
+struct Options {
+    write: bool,
+    events: bool,
+    audit: bool,
+    project: bool,
+    resume: bool,
+}
+
+fn execute(path: &Path, options: &Options) -> Result<ExitCode, String> {
+    let cancel = AtomicBool::new(false);
+    let write = options.write;
+    if options.project {
+        let workflows = run_project(path, write, options.resume, |_, _| {}, &cancel)?;
+        let summary = json!({"dry_run":!write, "workflows":workflows});
+        let _ = writeln!(io::stdout().lock(), "{summary}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let job = load_job(path)?;
     let root = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    if options.audit {
+        let report = audit(&job, root, |_| {}, &cancel)?;
+        let summary = serde_json::to_string(&report).map_err(|_| "Cannot encode audit")?;
+        let _ = writeln!(io::stdout().lock(), "{summary}");
+        return Ok(if report.rejected > 0 {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        });
+    }
     let stage = if write { "apply" } else { "dry-run" };
     let mut last = None;
     let stats = run(
@@ -29,26 +57,33 @@ fn execute(path: &Path, write: bool, events: bool) -> Result<Stats, String> {
         root,
         !write,
         |stats| {
-            if events && last != Some(stats.read) {
+            if options.events && last != Some(stats.read) {
                 emit(stage, "documents", stats.read, false);
                 last = Some(stats.read);
             }
         },
-        &AtomicBool::new(false),
+        &cancel,
     )?;
-    if events {
+    if options.events {
         emit(stage, "documents", stats.read, true);
         emit("complete", "other", 0, true);
+    } else {
+        let summary = json!({"dry_run":!write, "read":stats.read, "written":stats.written, "filtered":stats.filtered});
+        let _ = writeln!(io::stdout().lock(), "{summary}");
     }
-    Ok(stats)
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
-    let (mut write, mut events, mut path) = (false, false, None);
+    let mut options = Options::default();
+    let mut path = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
-            Some("--write") => write = true,
-            Some("--events") => events = true,
+            Some("--write") => options.write = true,
+            Some("--events") => options.events = true,
+            Some("--project") if path.is_none() => options.project = true,
+            Some("--audit") => options.audit = true,
+            Some("--resume") => options.resume = true,
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -66,19 +101,20 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    if events {
+    if (options.resume && !(options.write && options.project))
+        || (options.audit && (options.project || options.write || options.events))
+        || (options.project && options.events)
+    {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    if options.events {
         emit("start", "other", 0, false);
     }
-    match execute(&path, write, events) {
-        Ok(stats) => {
-            if !events {
-                let summary = json!({"dry_run":!write, "read":stats.read, "written":stats.written, "filtered":stats.filtered});
-                let _ = writeln!(io::stdout().lock(), "{summary}");
-            }
-            ExitCode::SUCCESS
-        }
+    match execute(&path, &options) {
+        Ok(status) => status,
         Err(reason) => {
-            if events {
+            if options.events {
                 emit("failed", "other", 0, true);
             }
             eprintln!("{reason}");

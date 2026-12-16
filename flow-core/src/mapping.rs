@@ -1,9 +1,8 @@
 //! A module projection resolves source columns once, after upstream selections
 //! and renames. The execution path uses the same rules for dry runs and exports.
-use crate::error;
+use crate::{error, RowError};
 use csv::StringRecord;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -82,7 +81,7 @@ impl Mapping {
             }
             // Check configured defaults even if all source rows happen to be populated.
             if !field.fallback.is_empty() {
-                field.convert("").map_err(invalid)?;
+                field.convert("", None).map_err(invalid)?;
             }
         }
         Ok(())
@@ -125,28 +124,39 @@ fn valid_decimal(text: &str) -> bool {
 }
 
 impl Field {
-    fn convert<'a>(&'a self, source: &'a str) -> Result<Cow<'a, str>, &'static str> {
-        let raw = if source.trim().is_empty() {
-            &self.fallback
+    fn convert(&self, source: &str, output: Option<&mut StringRecord>) -> Result<(), &'static str> {
+        let trimmed = source.trim();
+        let (raw, value) = if trimmed.is_empty() {
+            (self.fallback.as_str(), self.fallback.trim())
         } else {
-            source
+            (source, trimmed)
         };
-        let value = raw.trim();
-        if value.is_empty() {
-            return if self.required {
-                Err("required value is blank")
-            } else {
-                Ok(Cow::Borrowed(""))
-            };
+        if self.required && value.is_empty() {
+            return Err("required value is blank");
         }
+        // Only materialize formatted values for exports. Validation and audit
+        // still perform every fallible conversion, including integer range checks.
+        let formatted;
         let text = match self.transform.as_str() {
+            _ if value.is_empty() => "",
             "copy" => raw,
             "trim" => value,
-            "upper" => return Ok(Cow::Owned(value.to_uppercase())),
-            "lower" => return Ok(Cow::Owned(value.to_lowercase())),
+            "upper" | "lower" if output.is_none() => return Ok(()),
+            "upper" => {
+                formatted = value.to_uppercase();
+                &formatted
+            }
+            "lower" => {
+                formatted = value.to_lowercase();
+                &formatted
+            }
             "integer" => {
                 let number = value.parse::<i64>().map_err(|_| "invalid integer")?;
-                return Ok(Cow::Owned(number.to_string()));
+                if output.is_none() {
+                    return Ok(());
+                }
+                formatted = number.to_string();
+                &formatted
             }
             // Keep the original scale and precision. No floating-point conversion.
             "decimal" if valid_decimal(value) => value,
@@ -170,7 +180,10 @@ impl Field {
             "date" => return Err("invalid date"),
             _ => return Err("unsupported transform"),
         };
-        Ok(Cow::Borrowed(text))
+        if let Some(record) = output {
+            record.push_field(text);
+        }
+        Ok(())
     }
 }
 
@@ -203,17 +216,21 @@ impl<'a> Projection<'a> {
     pub(super) fn apply(
         &self,
         id: u32,
-        row_number: u64,
         row: &StringRecord,
-        output: &mut StringRecord,
-    ) -> Result<(), String> {
-        output.clear();
+        mut output: Option<&mut StringRecord>,
+    ) -> Result<(), RowError> {
+        if let Some(record) = &mut output {
+            record.clear();
+        }
         for (index, (field, column)) in self.0.iter().enumerate() {
             let raw = column.map_or("", |i| &row[i]);
-            let value = field.convert(raw).map_err(|reason| {
-                field_error(id, index, &format!("{reason} at record {row_number}"))
-            })?;
-            output.push_field(&value);
+            field
+                .convert(raw, output.as_deref_mut())
+                .map_err(|reason| RowError {
+                    node: id,
+                    field: Some(index),
+                    reason,
+                })?;
         }
         Ok(())
     }

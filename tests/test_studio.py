@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -324,3 +325,83 @@ def test_rust_export_to_python_project(tmp_path):
             "x_example.site", mapping.source_fields(cfg["entities"]["x_example.site"])
         )
     ) == [{"external_id": "001", "name": "First; Office", "archived": "false"}]
+
+
+def _lookup_job(folder):
+    demo = Path(__file__).resolve().parents[1] / "examples" / "studio"
+    for file in ("assets.csv", "sites.csv"):
+        shutil.copyfile(demo / file, folder / file)
+    return json.loads((demo / "lookup.json").read_bytes())
+
+
+def test_company_lookup_handoff_keeps_company_scope(tmp_path):
+    job = _lookup_job(tmp_path)
+    expected = (
+        "external_id,site_ref,company_id\n"
+        "UNIT-01,x_example.north_site,NORTH\n"
+        "UNIT-02,x_example.south_site,SOUTH\n"
+    )
+    prepared = tmp_path / "assets-ready.csv"
+    runner = shutil.which("erp-migration-run")
+    if runner:
+        job_path = tmp_path / "lookup.json"
+        job_path.write_text(json.dumps(job))
+        subprocess.run(
+            [runner, str(job_path), "--write"], capture_output=True, timeout=10, check=True
+        )
+        assert prepared.read_text() == expected
+    else:
+        prepared.write_text(expected)
+    config = mapping.load_project(_export(tmp_path, job))
+    asset = config["entities"]["x_example.asset"]
+    assert asset["fields"] == {"site_ref": "site_ref"}
+    assert asset["company_field"] == "company_id"
+    assert asset["key"] == "external_id"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "rewrite_company",
+        "substitute",
+        "unknown",
+        "traversal",
+        "symlink",
+        "missing",
+        "output",
+        "too_many",
+    ],
+)
+def test_invalid_company_lookup_is_not_handed_off(tmp_path, case):
+    job = _lookup_job(tmp_path)
+    lookup = job["nodes"][1]
+    (tmp_path / "assets-ready.csv").write_text("external_id,site_ref,company_id\n")
+    if case == "rewrite_company":
+        lookup["key"] = "company_id"
+    elif case == "substitute":
+        (tmp_path / "assets.csv").write_text("other_code,asset_code,site_key\n")
+        job["nodes"].append(
+            {"id": 5, "kind": "rename", "key": "other_code", "value": "company_id"}
+        )
+        job["links"][0]["to"] = 5
+        job["links"].append({"from": 5, "to": 2})
+    elif case == "unknown":
+        lookup["key"] = "other_field"
+    elif case == "traversal":
+        lookup["value"] = f"../{tmp_path.name}/sites.csv"
+    elif case == "symlink":
+        lookup["value"] = "alias.csv"
+        (tmp_path / "alias.csv").symlink_to(tmp_path / "sites.csv")
+    elif case == "missing":
+        lookup["value"] = "missing.csv"
+    elif case == "output":
+        lookup["value"] = "assets-ready.csv"
+    elif case == "too_many":
+        for index in range(5, 13):
+            job["nodes"].append(dict(lookup, id=index))
+            job["links"][0]["to"] = index
+            job["links"].append({"from": index, "to": index - 1 if index > 5 else 2})
+    with pytest.raises(SystemExit) as exc:
+        _export(tmp_path, job)
+    assert exc.value.code == 2
+    assert not (tmp_path / "migration.yaml").exists()

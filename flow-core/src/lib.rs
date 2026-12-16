@@ -1,6 +1,9 @@
 //! Validate and stream a single CSV pipeline without keeping source rows in memory.
 
+mod lookup;
 mod mapping;
+pub mod project;
+mod strict_csv;
 use csv::{ReaderBuilder, StringRecord, WriterBuilder};
 use mapping::Projection;
 pub use mapping::{Field, Mapping};
@@ -41,13 +44,47 @@ pub struct Link {
     pub to: u32,
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, Serialize)]
 pub struct Stats {
     pub read: u64,
     /// Rows accepted for output, including simulated rows during a dry run.
     pub written: u64,
     pub filtered: u64,
     pub per_node: BTreeMap<u32, u64>,
+}
+
+/// Audit stores a bounded sample of problems, never the source records.
+pub const MAX_REJECTION_SAMPLES: usize = 100;
+
+#[derive(Default, Clone, Debug, Serialize)]
+pub struct Audit {
+    pub stats: Stats,
+    pub rejected: u64,
+    pub samples: Vec<Rejection>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Rejection {
+    /// One-based CSV data record number, including rows skipped by filters.
+    pub row: u64,
+    pub node: u32,
+    pub reason: String,
+}
+
+// Keep failures out of the allocator until a sample or a fatal error is emitted.
+struct RowError {
+    node: u32,
+    field: Option<usize>,
+    reason: &'static str,
+}
+
+impl RowError {
+    fn describe(&self) -> String {
+        match self.field {
+            Some(index) => format!("mapping field {}: {}", index + 1, self.reason),
+            None => self.reason.to_owned(),
+        }
+    }
 }
 
 fn error(id: u32, reason: &str) -> String {
@@ -113,6 +150,7 @@ fn validate_node(node: &Node) -> Result<(), String> {
         "rename" if node.value.trim().is_empty() => {
             return Err(error(node.id, "missing new field name"));
         }
+        "lookup" => lookup::validate(node)?,
         "filter" | "required" | "rename" => {}
         _ => return Err(error(node.id, "unsupported operation")),
     }
@@ -125,6 +163,7 @@ pub fn validate(job: &Job) -> Result<Vec<u32>, String> {
         return Err("Unsupported job version".into());
     }
     let mut ids = BTreeSet::new();
+    let mut lookups = 0;
     let (mut input, mut output) = (None, None);
     for node in &job.nodes {
         if !ids.insert(node.id) {
@@ -135,14 +174,21 @@ pub fn validate(job: &Job) -> Result<Vec<u32>, String> {
             "csv" if input.replace(node.id).is_some() => {
                 return Err(error(node.id, "multiple inputs"))
             }
-            "output" if output.replace(node.id).is_some() => {
+            "output" if output.replace(node).is_some() => {
                 return Err(error(node.id, "multiple outputs"))
+            }
+            "lookup" => {
+                lookups += 1;
+                if lookups > 8 {
+                    return Err(error(node.id, "at most eight lookup tables per job"));
+                }
             }
             _ => {}
         }
     }
     let mut cursor = input.ok_or("Add one CSV input")?;
-    let output = output.ok_or("Add one CSV output")?;
+    let destination = output.ok_or("Add one CSV output")?;
+    let output = destination.id;
     let mut next = BTreeMap::new();
     let mut incoming = BTreeSet::new();
     for link in &job.links {
@@ -159,6 +205,9 @@ pub fn validate(job: &Job) -> Result<Vec<u32>, String> {
         }
     }
     for node in &job.nodes {
+        if node.kind == "lookup" && Path::new(&node.value) == Path::new(&destination.key) {
+            return Err(error(node.id, "lookup and output must differ"));
+        }
         if node.kind == "module" && next.get(&node.id) != Some(&output) {
             return Err(error(
                 node.id,
@@ -191,16 +240,22 @@ enum Step<'a> {
     Filter(usize, &'a str),
     Required(usize),
     Project,
+    Lookup(lookup::Lookup),
     Module(Projection<'a>),
 }
 
 struct Plan<'a> {
-    steps: Vec<(u32, Step<'a>)>,
+    steps: Vec<(u32, Step<'a>, u64)>,
     columns: Vec<(&'a str, usize)>,
 }
 
 impl<'a> Plan<'a> {
-    fn compile(nodes: &[&'a Node], headers: &'a StringRecord) -> Result<Self, String> {
+    fn compile(
+        nodes: &[&'a Node],
+        headers: &'a StringRecord,
+        root: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
         let mut columns: Vec<_> = headers.iter().zip(0..).collect();
         let mut steps = Vec::new();
         for node in &nodes[1..nodes.len() - 1] {
@@ -225,6 +280,17 @@ impl<'a> Plan<'a> {
                         .collect();
                     Step::Module(projection)
                 }
+                "lookup" => {
+                    let company = columns[find("company_id")?].1;
+                    let field = columns[find(&node.key)?].1;
+                    if headers.get(company) != Some("company_id") || company == field {
+                        return Err(error(
+                            node.id,
+                            "lookup requires the original company_id column",
+                        ));
+                    }
+                    Step::Lookup(lookup::Lookup::compile(root, node, company, field, cancel)?)
+                }
                 "filter" => Step::Filter(columns[find(&node.key)?].1, &node.value),
                 "required" => Step::Required(columns[find(&node.key)?].1),
                 "rename" => {
@@ -248,34 +314,61 @@ impl<'a> Plan<'a> {
                 }
                 _ => return Err(error(node.id, "unexpected operation")),
             };
-            steps.push((node.id, step));
+            steps.push((node.id, step, 0));
         }
         Ok(Self { steps, columns })
     }
 
-    fn apply<'r>(
-        &self,
-        row: &'r StringRecord,
-        mapped: &'r mut StringRecord,
-        stats: &mut Stats,
-    ) -> Result<Option<&'r StringRecord>, String> {
-        for (id, step) in &self.steps {
+    fn apply(
+        &mut self,
+        row: &mut StringRecord,
+        scratch: &mut StringRecord,
+        exporting: bool,
+    ) -> Result<bool, RowError> {
+        for (id, step, passed) in &mut self.steps {
+            let reject = |reason| RowError {
+                node: *id,
+                field: None,
+                reason,
+            };
             match step {
-                Step::Filter(i, value) if &row[*i] != *value => return Ok(None),
+                Step::Filter(i, value) if &row[*i] != *value => return Ok(false),
+                Step::Lookup(table) => {
+                    table.apply(row, scratch).map_err(reject)?;
+                    std::mem::swap(row, scratch);
+                }
                 Step::Module(projection) => {
-                    // Validation guarantees the module ends the pipeline.
-                    projection.apply(*id, stats.read, row, mapped)?;
-                    *stats.per_node.entry(*id).or_default() += 1;
-                    return Ok(Some(mapped));
+                    // The module is terminal, so a dry run can skip materialization.
+                    projection.apply(*id, row, exporting.then_some(scratch))?;
+                    if exporting {
+                        std::mem::swap(row, scratch);
+                    }
                 }
                 Step::Required(i) if row[*i].trim().is_empty() => {
-                    return Err(error(*id, "required field is blank"));
+                    return Err(reject("required field is blank"));
                 }
                 _ => {}
             }
-            *stats.per_node.entry(*id).or_default() += 1;
+            *passed += 1;
         }
-        Ok(Some(row))
+        Ok(true)
+    }
+
+    fn snapshot(&self, stats: &mut Stats, input: u32, output: u32) {
+        stats.per_node.insert(input, stats.read);
+        for (id, _, count) in &self.steps {
+            stats.per_node.insert(*id, *count);
+        }
+        stats.per_node.insert(output, stats.written);
+    }
+
+    fn check_lookups(&self) -> Result<(), String> {
+        for (_, step, _) in &self.steps {
+            if let Step::Lookup(table) = step {
+                table.unchanged()?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -302,14 +395,71 @@ fn file_path(root: &Path, node: &Node, dry_run: bool) -> Result<PathBuf, String>
     Ok(path)
 }
 
-fn open_input(input: &Node, source: &Path) -> Result<(csv::Reader<File>, StringRecord), String> {
+// Detect common edits, replacement and truncation without re-reading a large file.
+#[derive(PartialEq, Eq)]
+struct SourceStamp {
+    length: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl SourceStamp {
+    fn read(file: &File) -> std::io::Result<Self> {
+        Self::from_metadata(file.metadata()?)
+    }
+
+    fn from_metadata(metadata: fs::Metadata) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            length: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok_and(|metadata| {
+            metadata.is_file() && Self::from_metadata(metadata).is_ok_and(|stamp| stamp == *self)
+        })
+    }
+}
+
+fn input_error(node: u32, err: &csv::Error, reason: &str) -> String {
+    if matches!(err.kind(),csv::ErrorKind::Io(e) if e.kind()==ErrorKind::InvalidData) {
+        error(
+            node,
+            "invalid CSV quoting or record exceeds 16 MiB or 65536 fields",
+        )
+    } else {
+        error(node, reason)
+    }
+}
+
+type InputReader = csv::Reader<strict_csv::Checked<File>>;
+
+fn open_input(
+    input: &Node,
+    source: &Path,
+) -> Result<(InputReader, StringRecord, SourceStamp), String> {
+    let file = File::open(source).map_err(|_| error(input.id, "cannot open CSV input"))?;
+    let stamp =
+        SourceStamp::read(&file).map_err(|_| error(input.id, "cannot inspect CSV input"))?;
+    let separator = delimiter(input)?;
     let mut reader = ReaderBuilder::new()
-        .delimiter(delimiter(input)?)
-        .from_path(source)
-        .map_err(|_| error(input.id, "cannot open CSV input"))?;
+        .buffer_capacity(32 * 1024)
+        .delimiter(separator)
+        .from_reader(strict_csv::Checked::new(file, separator));
     let headers = reader
         .headers()
-        .map_err(|_| error(input.id, "invalid CSV headers"))?
+        .map_err(|e| input_error(input.id, &e, "invalid CSV headers"))?
         .clone();
     let mut seen = BTreeSet::new();
     if headers.is_empty()
@@ -319,7 +469,7 @@ fn open_input(input: &Node, source: &Path) -> Result<(csv::Reader<File>, StringR
     {
         return Err(error(input.id, "missing or duplicate input headers"));
     }
-    Ok((reader, headers))
+    Ok((reader, headers, stamp))
 }
 
 /// Read the raw source headers while the rest of the job is still being edited.
@@ -334,7 +484,7 @@ pub fn input_headers(job: &Job, root: &Path) -> Result<Vec<String>, String> {
         .canonicalize()
         .map_err(|_| "Project folder is unavailable")?;
     let source = file_path(&root, input, true)?;
-    let (_, headers) = open_input(input, &source)?;
+    let (_, headers, _) = open_input(input, &source)?;
     Ok(headers.iter().map(str::to_owned).collect())
 }
 
@@ -387,9 +537,6 @@ impl Pending {
     }
 
     fn publish(&self, root: &Path, output: &Node, cancel: &AtomicBool) -> Result<(), String> {
-        self.file
-            .sync_all()
-            .map_err(|_| error(output.id, "cannot sync output"))?;
         let destination = file_path(root, output, false)?;
         if !self.still_owned() {
             return Err(error(output.id, "temporary output changed during the job"));
@@ -423,19 +570,52 @@ pub fn run(
     job: &Job,
     root: &Path,
     dry_run: bool,
-    mut progress: impl FnMut(&Stats),
+    progress: impl FnMut(&Stats),
     cancel: &AtomicBool,
 ) -> Result<Stats, String> {
+    let mode = if dry_run {
+        Mode::Validate
+    } else {
+        Mode::Export
+    };
+    stream(job, root, mode, progress, cancel).map(|report| report.stats)
+}
+
+/// Read every record and count invalid rows without publishing a file.
+/// Stops on invalid CSV structure, configuration and I/O errors.
+pub fn audit(
+    job: &Job,
+    root: &Path,
+    progress: impl FnMut(&Stats),
+    cancel: &AtomicBool,
+) -> Result<Audit, String> {
+    stream(job, root, Mode::Audit, progress, cancel)
+}
+
+#[derive(PartialEq, Eq)]
+enum Mode {
+    Validate,
+    Audit,
+    Export,
+}
+
+fn stream(
+    job: &Job,
+    root: &Path,
+    mode: Mode,
+    mut progress: impl FnMut(&Stats),
+    cancel: &AtomicBool,
+) -> Result<Audit, String> {
+    let dry_run = mode != Mode::Export;
     let order = validate(job)?;
     let by_id: BTreeMap<_, _> = job.nodes.iter().map(|n| (n.id, n)).collect();
     let nodes: Vec<_> = order.iter().map(|id| by_id[id]).collect();
     let input = nodes[0];
     let output = nodes[nodes.len() - 1];
-    let mut stats = Stats {
-        per_node: order.into_iter().map(|id| (id, 0)).collect(),
-        ..Stats::default()
-    };
-    progress(&stats);
+    let mut report = Audit::default();
+    let stats = &mut report.stats;
+    stats.per_node = order.into_iter().map(|id| (id, 0)).collect();
+    progress(stats);
     check_cancel(cancel)?;
     let root = root
         .canonicalize()
@@ -445,8 +625,14 @@ pub fn run(
     if source == destination {
         return Err(error(output.id, "input and output must differ"));
     }
-    let (mut reader, headers) = open_input(input, &source)?;
-    let plan = Plan::compile(&nodes, &headers)?;
+    let (mut reader, headers, stamp) = open_input(input, &source)?;
+    let mut plan = Plan::compile(&nodes, &headers, &root, cancel)?;
+    let check_sources = |plan: &Plan| {
+        if !stamp.matches(&file_path(&root, input, true)?) {
+            return Err(error(input.id, "CSV input changed during the job"));
+        }
+        plan.check_lookups()
+    };
     let pending = if dry_run {
         None
     } else {
@@ -455,6 +641,7 @@ pub fn run(
     let separator = delimiter(output)?;
     let mut writer = pending.as_ref().map(|p| {
         WriterBuilder::new()
+            .buffer_capacity(64 * 1024)
             .delimiter(separator)
             .from_writer(&p.file)
     });
@@ -470,34 +657,62 @@ pub fn run(
         check_cancel(cancel)?;
         if !reader
             .read_record(&mut row)
-            .map_err(|_| error(input.id, "invalid CSV row"))?
+            .map_err(|e| input_error(input.id, &e, "invalid CSV row"))?
         {
             break;
         }
         stats.read += 1;
-        *stats.per_node.entry(input.id).or_default() += 1;
-        if let Some(row) = plan.apply(&row, &mut mapped, &mut stats)? {
-            if let Some(w) = &mut writer {
-                w.write_record(plan.columns.iter().map(|(_, i)| &row[*i]))
-                    .map_err(|_| write_error())?;
+        match plan.apply(&mut row, &mut mapped, !dry_run) {
+            Ok(true) => {
+                if let Some(w) = &mut writer {
+                    w.write_record(plan.columns.iter().map(|(_, i)| &row[*i]))
+                        .map_err(|_| write_error())?;
+                }
+                stats.written += 1;
             }
-            stats.written += 1;
-            *stats.per_node.entry(output.id).or_default() += 1;
-        } else {
-            stats.filtered += 1;
+            Ok(false) => stats.filtered += 1,
+            Err(problem) if mode == Mode::Audit => {
+                report.rejected += 1;
+                if report.samples.len() < MAX_REJECTION_SAMPLES {
+                    report.samples.push(Rejection {
+                        row: stats.read,
+                        node: problem.node,
+                        reason: problem.describe(),
+                    });
+                }
+            }
+            Err(problem) => {
+                return Err(error(
+                    problem.node,
+                    &format!("{} at record {}", problem.describe(), stats.read),
+                ));
+            }
         }
-        if stats.read.is_multiple_of(10_000) || last.elapsed() >= Duration::from_millis(50) {
-            progress(&stats);
+        if stats.read.is_multiple_of(65_536) {
+            check_sources(&plan)?;
+        }
+        if stats.read.is_multiple_of(10_000)
+            || (stats.read.is_multiple_of(128) && last.elapsed() >= Duration::from_millis(50))
+        {
+            plan.snapshot(stats, input.id, output.id);
+            progress(stats);
             last = Instant::now();
         }
     }
     if let Some(mut w) = writer {
         w.flush().map_err(|_| write_error())?;
     }
-    progress(&stats);
+    plan.snapshot(stats, input.id, output.id);
+    progress(stats);
     check_cancel(cancel)?;
+    if let Some(file) = &pending {
+        file.file
+            .sync_all()
+            .map_err(|_| error(output.id, "cannot sync output"))?;
+    }
+    check_sources(&plan)?;
     if let Some(file) = &pending {
         file.publish(&root, output, cancel)?;
     }
-    Ok(stats)
+    Ok(report)
 }

@@ -86,11 +86,13 @@ def _pipeline(job):
         nodes
         or kinds[0] != "csv"
         or kinds[-2:] != ["module", "output"]
-        or set(kinds[1:-2]) - {"filter", "required", "rename", "select"}
+        or set(kinds[1:-2]) - {"filter", "required", "rename", "select", "lookup"}
     ):
         raise MigrationError("Connect one module mapping immediately before CSV output")
     if ordered[0]["key"] == ordered[-1]["key"]:
         raise MigrationError("Use distinct input and output files")
+    if kinds.count("lookup") > 8:
+        raise MigrationError("Use at most eight lookup tables per job")
     return ordered
 
 
@@ -156,13 +158,14 @@ def _entity(node, scope):
 
 
 def _csv_file(node, base):
-    filename = node["key"]
+    lookup = node["kind"] == "lookup"
+    filename = node["value" if lookup else "key"]
     path = Path(filename)
     if (
         path.is_absolute()
         or filename.endswith("/")
         or ".." in path.parts
-        or (node["kind"] == "output" and path.suffix.lower() != ".csv")
+        or (node["kind"] != "csv" and path.suffix.lower() != ".csv")
         or any(c in filename for c in ("\\", ":", "\0"))
     ):
         raise MigrationError("Expected a CSV file inside the job folder")
@@ -172,10 +175,12 @@ def _csv_file(node, base):
         if current.is_symlink():
             raise MigrationError("CSV paths cannot contain symbolic links")
     if not current.is_file():
+        if lookup:
+            raise MigrationError("Keep the company lookup CSV beside the job")
         if node["kind"] == "csv":
             raise MigrationError("Keep the input CSV available to verify company scope")
         raise MigrationError("Run the Studio job first to create its CSV output")
-    sep = node["value"] or ","
+    sep = "," if lookup else node["value"] or ","
     if sep == r"\t":
         sep = "\t"
     if sep != "\t" and (len(sep) != 1 or not "!" <= sep <= "~" or sep == '"'):
@@ -206,6 +211,15 @@ def _check_company(steps, base, entity):
             if step["value"] in columns:
                 raise MigrationError("Duplicate column after rename")
             columns[step["value"]] = source_name
+        elif step["kind"] == "lookup":
+            if (
+                key not in columns
+                or key == "company_id"
+                or columns.get("company_id") != "company_id"
+                or Path(step["value"]) == Path(steps[-1]["key"])
+            ):
+                raise MigrationError("Invalid company lookup in Studio job")
+            _csv_file(step, base)
     fields = steps[-2]["mapping"]["fields"]
     if any(f.get("source") and f["source"] not in columns for f in fields):
         raise MigrationError("Input CSV headers differ from the saved job")

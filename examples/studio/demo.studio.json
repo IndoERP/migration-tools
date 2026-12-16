@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "name": "Customer and asset migration",
+  "workflows": ["contacts.json", "custom.json", "lookup.json"]
+}
