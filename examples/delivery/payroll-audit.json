@@ -1,0 +1,14 @@
+{
+  "kind":"payroll_audit", "company":4, "cutoff":"2026-01-31",
+  "slips":[
+    {"id":"10","company_id":4,"state":"done","date_to":"2026-01-31",
+     "evidence":{"struct_id":7,"line_ids":[20,21,22],"input_line_ids":[],"worked_days_line_ids":[],
+     "bruto_amount":"12.00","net_wage":10,"pph21_amount":"2"}}
+  ],
+  "details":[
+    {"id":"line:20","company_id":4,"slip":"10","kind":"line","rule_ref":"rule:1","code":"G","amount":"12"},
+    {"id":"line:21","company_id":4,"slip":"10","kind":"line","rule_ref":"rule:2","code":"N","amount":"10"},
+    {"id":"line:22","company_id":4,"slip":"10","kind":"line","rule_ref":"rule:3","code":"T","amount":"-2.0"}
+  ],
+  "references":[{"id":"journal:1","kind":"journal","company_id":4}]
+}

@@ -3,7 +3,7 @@ use super::units;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-type Accounts = HashMap<i64, (i64, i64)>;
+pub(super) type Accounts = HashMap<i64, (i64, i64)>;
 type Shares = HashMap<String, i128>;
 const FULL: i128 = 100_000_000;
 
@@ -15,7 +15,7 @@ fn scoped(row: &Value, source: i64, target: i64) -> bool {
     id(&row["source_company"]) == Some(source) && id(&row["target_company"]) == Some(target)
 }
 
-fn crosswalk(map: &Value, source: i64, target: i64) -> Option<Accounts> {
+pub(super) fn crosswalk(map: &Value, source: i64, target: i64) -> Option<Accounts> {
     if !scoped(map, source, target) {
         return None;
     }

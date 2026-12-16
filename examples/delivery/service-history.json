@@ -1,0 +1,133 @@
+{
+  "kind": "service_history",
+  "operation": "restore_service_order",
+  "target_generation": "demo-qa-1",
+  "company": 3,
+  "model": "purchase.order",
+  "order_id": 15,
+  "partner_id": 7,
+  "currency_id": 4,
+  "external_id": "__import__.service",
+  "header": {
+    "id": 2,
+    "name": "Service order",
+    "date_order": "2024-01-01 00:00:00",
+    "date_approve": "2024-01-02 12:00:00",
+    "state": "purchase",
+    "amount_total": "35.20",
+    "order_line": [
+      5
+    ],
+    "picking_ids": []
+  },
+  "lines": [
+    {
+      "id": 5,
+      "order_id": [
+        2,
+        "Service order"
+      ],
+      "product_id": [
+        8,
+        "Service"
+      ],
+      "display_type": false,
+      "move_ids": [],
+      "qty_received": "0.750",
+      "qty_received_manual": "0.75",
+      "qty_received_method": "manual"
+    }
+  ],
+  "product_types": {
+    "8": "service"
+  },
+  "target_line_ids": {
+    "5": 21
+  },
+  "before": {
+    "bindings": {
+      "purchase.order": {
+        "__import__.service": 15
+      }
+    },
+    "fields": [
+      "manual_received_count",
+      "service_change_ids"
+    ],
+    "order": {
+      "id": 15,
+      "company_id": 3,
+      "partner_id": 7,
+      "currency_id": 4,
+      "name": "Service order",
+      "amount_total": 35.2,
+      "date_order": "2024-01-01 00:00:00",
+      "state": "draft",
+      "date_approve": false,
+      "locked": false,
+      "order_line": [
+        21
+      ],
+      "picking_ids": [],
+      "invoice_ids": []
+    },
+    "lines": [
+      {
+        "id": 21,
+        "order_id": 15,
+        "qty_received_method": "manual",
+        "qty_received": 0
+      }
+    ],
+    "changes": [],
+    "receipt": null
+  },
+  "after": {
+    "bindings": {
+      "purchase.order": {
+        "__import__.service": 15
+      }
+    },
+    "fields": [
+      "manual_received_count",
+      "service_change_ids"
+    ],
+    "order": {
+      "id": 15,
+      "company_id": 3,
+      "partner_id": 7,
+      "currency_id": 4,
+      "name": "Service order",
+      "amount_total": 35.2,
+      "date_order": "2024-01-01 00:00:00",
+      "state": "purchase",
+      "date_approve": "2024-01-02 12:00:00",
+      "locked": false,
+      "order_line": [
+        21
+      ],
+      "picking_ids": [],
+      "invoice_ids": []
+    },
+    "lines": [
+      {
+        "id": 21,
+        "order_id": 15,
+        "qty_received_method": "manual",
+        "qty_received": "0.75"
+      }
+    ],
+    "changes": [],
+    "receipt": {
+      "id": 60,
+      "company_id": 3,
+      "name": "__import__.service",
+      "source_digest": "e0ee5e147eb03867242dedac2b4c14c9607e8039ca0491fcc0ed5175c94f478c",
+      "source_state": "purchase",
+      "order_model": "purchase.order",
+      "order_record_id": 15,
+      "manual_received_count": 1,
+      "service_change_ids": []
+    }
+  }
+}

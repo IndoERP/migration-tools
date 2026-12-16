@@ -1,0 +1,36 @@
+{
+  "kind": "analytic_audit",
+  "source_company": 7,
+  "target_company": 9,
+  "crosswalk": {
+    "source_company": 7,
+    "target_company": 9,
+    "accounts": [
+      {"source_account":31,"target_account":51,"source_root_plan":4},
+      {"source_account":32,"target_account":52,"source_root_plan":8}
+    ],
+    "partners": [[6,8]],
+    "general_accounts": [[36,37]],
+    "journal_items": [[11,101]]
+  },
+  "source": [
+    {
+      "source_company":7,"source_item":11,"date":"2026-01-01","parent_state":"posted",
+      "source_account":36,"balance":"101.25",
+      "facts":[
+        {"id":1,"source_company":7,"source_item":11,"source_axis":31,"source_account":36,"source_partner":6,"date":"2026-01-01","name":"Goods","amount":"-101.25","unit_amount":"2"},
+        {"id":2,"source_company":7,"source_item":11,"source_axis":32,"source_account":36,"source_partner":6,"date":"2026-01-01","name":"Goods","amount":"-101.25","unit_amount":"2"}
+      ]
+    }
+  ],
+  "journals": [
+    {"id":101,"company_id":9,"account_id":37,"date":"2026-01-01","parent_state":"posted","balance":"101.250"}
+  ],
+  "facts": [
+    {"id":5,"company_id":9,"move_line_id":101,"active":true,"sealed":true,"general_account_id":37,"partner_id":8,"dimension_ids":[15,16],"date":"2026-01-01","name":"Goods","amount":"-101.25","unit_amount":"2.0"}
+  ],
+  "dimensions": [
+    {"id":15,"line_id":5,"company_id":9,"account_id":51},
+    {"id":16,"line_id":5,"company_id":9,"account_id":52}
+  ]
+}

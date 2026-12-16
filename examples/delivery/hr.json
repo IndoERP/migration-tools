@@ -1,0 +1,56 @@
+{
+  "kind": "hr", "company": 1, "namespace": "sample", "target_generation": "demo-1", "operation": "resume",
+  "companies": [{"target": 1, "mode": "opening", "cutoff": "2026-06-30"}],
+  "employee_directory": {"departments": "teams", "jobs": "jobs", "employees": "people"},
+  "entities": {
+    "teams": {"model": "hr.department", "key": "id", "company_field": "company_id", "scope": "mixed", "fields": {"name": "name"}},
+    "jobs": {"model": "hr.job", "key": "id", "company_field": "company_id", "fields": {"name": "name"}},
+    "people": {"model": "hr.employee", "key": "id", "company_field": "company_id", "fields": {"work_email": "work_email"}}
+  },
+  "cutover": {"staged": {"1": {"scale": 2, "rows": {
+    "teams": [
+      {"id": 1, "xid": "sample.group", "company_id/.id": "", "parent_id": false, "manager_id": null},
+      {"id": 2, "xid": "sample.team", "company_id/.id": "1", "parent_id": 1, "manager_id": 11}
+    ],
+    "jobs": [],
+    "people": [
+      {"id": 11, "xid": "sample.employee1", "company_id/.id": "1", "parent_id": false, "work_email": "lead@erpforall.example.id"},
+      {"id": 12, "xid": "sample.employee2", "company_id/.id": "1", "parent_id": [11,"Contoh"], "work_email": "other@erpforall.example.id", "active": false}
+    ]
+  }}}},
+  "fields": {
+    "hr.department": {
+      "parent_id": {"type": "many2one", "relation": "hr.department", "readonly": false},
+      "manager_id": {"type": "many2one", "relation": "hr.employee", "readonly": false}
+    },
+    "hr.employee": {"parent_id": {"type": "many2one", "relation": "hr.employee", "readonly": false}}
+  },
+  "before": {
+    "company": 1, "namespace": "sample", "target_generation": "demo-1", "employees_complete": true,
+    "departments": [
+      {"id": 31, "xid": "sample.group", "company_id": false, "parent_id": false, "manager_id": false},
+      {"id": 32, "xid": "sample.team", "company_id": 1, "parent_id": 31, "manager_id": 41}
+    ],
+    "employees": [
+      {"id": 41, "xid": "sample.employee1", "company_id": 1, "work_email": "LEAD@erpforall.example.id", "parent_id": false},
+      {"id": 42, "xid": "sample.employee2", "company_id": 1, "work_email": "other@erpforall.example.id", "parent_id": null}
+    ]
+  },
+  "checkpoint": {
+    "company": 1, "namespace": "sample", "target_generation": "demo-1",
+    "employee_link_receipts": [{"xid": "sample.team", "field": "parent_id", "target": "sample.group"}],
+    "pending": ["040b3b8e5616ac50c7ffefff73407d2afb9f16135c88be0a9ef8e4b2d338b44f"]
+  },
+  "after": {
+    "company": 1, "namespace": "sample", "target_generation": "demo-1", "employees_complete": true,
+    "departments": [
+      {"id": 31, "xid": "sample.group", "company_id": false, "parent_id": false, "manager_id": false},
+      {"id": 32, "xid": "sample.team", "company_id": 1, "parent_id": 31, "manager_id": 41}
+    ],
+    "employees": [
+      {"id": 41, "xid": "sample.employee1", "company_id": 1, "work_email": "lead@erpforall.example.id", "parent_id": false},
+      {"id": 42, "xid": "sample.employee2", "company_id": 1, "work_email": "other@erpforall.example.id", "parent_id": 41}
+    ],
+    "deliveries": [{"signature": "040b3b8e5616ac50c7ffefff73407d2afb9f16135c88be0a9ef8e4b2d338b44f", "ids": [42]}]
+  }
+}

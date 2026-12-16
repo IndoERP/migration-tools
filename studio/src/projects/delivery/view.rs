@@ -975,23 +975,27 @@ mod tests {
             "purchase-bill-origins",
             "private-counterparties",
             "original-allocations",
+            "service-history",
+            "hr",
+            "payroll-audit",
+            "analytic-audit",
         ]
         .map(|name| root.join(format!("{name}.json")));
         let live = Live::default();
         let stop = AtomicBool::new(false);
         let summary = check_reports(&paths, &live, &stop).unwrap();
-        assert!(summary.starts_with("8 checks completed"));
-        assert_eq!(summary.lines().count(), 9);
-        assert_eq!(lock(&live).checking, Some((8, 8)));
+        assert!(summary.starts_with("12 checks completed"));
+        assert_eq!(summary.lines().count(), 13);
+        assert_eq!(lock(&live).checking, Some((12, 12)));
         assert_eq!(
             check_reports(&paths[..1], &live, &stop).unwrap(),
             erp_migration_connectors::report::check_file(&paths[0]).unwrap()
         );
         paths[2] = root.join("unavailable.json");
         let error = check_reports(&paths, &live, &stop).unwrap_err();
-        assert!(error.starts_with("Check 3 of 8 stopped"));
+        assert!(error.starts_with("Check 3 of 12 stopped"));
         assert!(!error.contains("unavailable.json"));
-        assert_eq!(lock(&live).checking, Some((3, 8)));
+        assert_eq!(lock(&live).checking, Some((3, 12)));
         stop.store(true, Ordering::Relaxed);
         assert_eq!(
             check_reports(&paths, &live, &stop).unwrap_err(),

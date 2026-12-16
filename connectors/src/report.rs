@@ -2,19 +2,23 @@
 //! projections. Return counts without record identities or amounts.
 mod adoption;
 mod analytic;
+pub mod analytic_audit;
 mod balances;
 pub mod bank_history;
+pub mod hr;
 mod input;
 pub mod issued_installments;
 pub mod issued_tax;
 pub mod legacy_units;
 pub mod original_allocations;
 pub mod payment_history;
+pub mod payroll_audit;
 mod periods;
 pub mod private_counterparties;
 pub mod purchase_bill_origins;
 mod quote_identity;
 pub mod recognition;
+pub mod service_history;
 mod stock_dates;
 mod stock_plan;
 pub use input::parse;
@@ -416,6 +420,10 @@ pub fn check(data: &Value) -> Result<String, String> {
             Some("original_allocations") => original_allocations::check(data),
             Some("purchase_bill_origins") => purchase_bill_origins::check(data),
             Some("private_counterparties") => private_counterparties::check(data),
+            Some("payroll_audit") => payroll_audit::check(data),
+            Some("analytic_audit") => analytic_audit::check(data),
+            Some("hr") => hr::check(data),
+            Some("service_history") => service_history::check(data),
             _ => Err("Unknown report check.".into()),
         };
     }

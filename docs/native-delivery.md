@@ -105,6 +105,10 @@ In **ERP delivery**, choose **Check report** and select one or more private JSON
 
 The command `erp-migration-connect --check-report FILE` runs the same offline check and prints a JSON summary. A failed comparison exits with a nonzero status. This command does not accept write flags.
 
+- [Service history](native-service-history.md) checks service orders, receipts and historical timesheet deliveries.
+- [Directory links](native-hr.md) checks deferred department, job and manager links and their receipts.
+- [Payroll control review](native-payroll-audit.md) intersects possible control rules across final slips.
+- [Analytic audit](native-analytic-audit.md) reconciles account mappings, dimensions and economic totals.
 - [Bank and payment history](native-history.md) checks linked accounting records and adoption receipts.
 - [Issued tax](native-issued-tax.md) checks tax line ownership, signed amounts and receipts.
 - [Purchase bill origins](native-purchase-bill-origins.md) checks links and installment schedules.
