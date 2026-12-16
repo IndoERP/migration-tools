@@ -66,9 +66,9 @@ impl Studio {
         let mut cancel = false;
         let response = Modal::new(Id::unique("open-job-path")).show(ctx, |ui| {
             ui.set_width(480.);
-            ui.heading("Open job by path");
+            ui.heading("Open project or job by path");
             ui.add_space(8.);
-            ui.label("Paste the full path to a local JSON job file.");
+            ui.label("Paste the full path to a .studio.json project or JSON job.");
             let field = ui.add(TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
             if !field.lost_focus() {
                 field.request_focus();
@@ -82,7 +82,7 @@ impl Studio {
             });
         });
         if accept {
-            self.open(PathBuf::from(path.trim()));
+            self.open_by_path(PathBuf::from(path.trim()));
         } else if !cancel && !response.should_close() {
             self.open_path = Some(path);
         }

@@ -435,6 +435,23 @@ fn confirm_export(resume: bool) -> bool {
 }
 
 impl Studio {
+    pub(super) fn open_by_path(&mut self, file: PathBuf) {
+        if self.task.is_some() || self.projects.busy() {
+            self.fail("Wait for the current operation to finish.");
+            return;
+        }
+        if !file.to_string_lossy().ends_with(".studio.json") {
+            self.open(file);
+            return;
+        }
+        self.projects.visible = true;
+        self.projects.notice = None;
+        match Board::open(file) {
+            Ok(board) => self.projects.current = Some(board),
+            Err(error) => self.projects.notice = Some(error),
+        }
+    }
+
     fn project_action(&mut self, action: Action) -> Result<(), String> {
         let hub = &mut self.projects;
         hub.notice = None;
@@ -1304,6 +1321,22 @@ mod tests {
         fs::write(project.with_file_name("assets-ready.csv"), b"old").unwrap();
         assert!(hub.start(true, true).unwrap_err().contains("incomplete"));
         assert!(!project.with_file_name("contacts-ready.csv").exists());
+    }
+
+    #[test]
+    fn opening_a_project_path_preserves_the_canvas_and_rejects_invalid_replacements() {
+        let mut studio = Studio::new();
+        let dir = demo_project().unwrap();
+        let manifest = dir.path().join("demo.studio.json");
+        studio.projects.visible = false;
+        studio.dirty = true;
+        studio.open_by_path(manifest.clone());
+        assert!(studio.projects.visible && studio.dirty);
+        assert_eq!(studio.projects.file(), Some(manifest.as_path()));
+        studio.open_by_path(dir.path().join("absent.studio.json"));
+        assert!(studio.projects.notice.is_some());
+        assert_eq!(studio.projects.file(), Some(manifest.as_path()));
+        assert!(studio.dirty);
     }
 
     #[test]
