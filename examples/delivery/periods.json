@@ -1,0 +1,10 @@
+{
+  "kind": "ledger_periods",
+  "scale": 2,
+  "source": [
+    {"company":"North","month":"2026-01","account":"1000","currency":"USD","lines":1,"debit":"12.50","credit":"0","foreign":"12.50"}
+  ],
+  "destination": [
+    {"company":"North","month":"2026-01","account":"1000","currency":"USD","lines":1,"debit":"12.5","credit":"0","foreign":"12.5"}
+  ]
+}

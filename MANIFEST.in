@@ -19,3 +19,5 @@ include examples/studio/registry.sql
 include connectors/Cargo.toml connectors/Cargo.lock
 recursive-include connectors/src *.rs
 include examples/connectors/*.json
+
+include examples/delivery/*.json examples/cutover/prepare.json

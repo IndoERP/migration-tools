@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "workflow": "contacts.json",
+  "source_id": "pilot",
+  "source_company": "10",
+  "alias": "contacts",
+  "keys": ["source_key"],
+  "checkpoint_dir": "/replace/with/your/private/folder/packet-001",
+  "delivery": {
+    "model": "res.partner",
+    "batch_size": 100,
+    "qa": {"url": "http://127.0.0.1:8070", "database": "demo_qa", "company": 1, "token_env": "DEMO_QA_TOKEN"}
+  }
+}

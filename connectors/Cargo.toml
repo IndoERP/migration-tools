@@ -22,6 +22,7 @@ percent-encoding = "2"
 postgres = { version = "0.19", features = ["with-serde_json-1"] }
 postgres-native-tls = "0.5"
 quick-xml = "0.42"
+rusqlite = { version = "0.37", features = ["blob"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 sha1 = "0.10"

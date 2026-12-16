@@ -90,7 +90,7 @@ fn project_supported(modules: &Value) -> bool {
     matches!((parse(),parse()), (Some(major),Some(minor)) if (major,minor)>=(1,4))
 }
 
-struct Target<'a> {
+pub(super) struct Target<'a> {
     agent: ureq::Agent,
     base: String,
     host: Option<String>,
@@ -103,7 +103,7 @@ struct Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    fn new(req: &'a Request, token: String) -> Result<Self, String> {
+    pub(super) fn new(req: &'a Request, token: String) -> Result<Self, String> {
         let cfg = &req.config;
         let company = req
             .company
@@ -184,7 +184,7 @@ impl<'a> Target<'a> {
         })
     }
 
-    fn execute(&self, req: &Request) -> Reply {
+    pub(super) fn execute(&self, req: &Request) -> Reply {
         let model = req.entity.as_str();
         if !model_name(model) {
             return Err("Invalid target model".into());

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "name": "Contact onboarding",
+  "workflows": ["contacts.json"]
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "Company contacts",
+  "nodes": [
+    {"id": 1, "kind": "csv", "x": 0, "y": 0, "key": "contacts.csv", "value": ""},
+    {"id": 2, "kind": "required", "x": 214, "y": 0, "key": "id", "value": ""},
+    {"id": 3, "kind": "module", "x": 428, "y": 0, "key": "res.partner", "value": "",
+      "mapping": {
+        "module": "base",
+        "fields": [
+          {"source": "id", "target": "source_key", "required": true},
+          {"source": "company_id", "target": "company_id", "required": true},
+          {"source": "display_name", "target": "name", "transform": "trim", "required": true},
+          {"source": "active", "target": "active", "transform": "boolean", "required": true}
+        ]
+      }},
+    {"id": 4, "kind": "output", "x": 642, "y": 0, "key": "review.csv", "value": ""}
+  ],
+  "links": [{"from": 1, "to": 2}, {"from": 2, "to": 3}, {"from": 3, "to": 4}]
+}

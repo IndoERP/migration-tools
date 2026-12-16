@@ -4,11 +4,13 @@ use serde_json::Value;
 use std::path::PathBuf;
 use url::Url;
 
+pub mod delivery;
 mod enterprise;
 mod files;
 mod odoo;
 mod odoo_xml;
 mod originals;
+pub mod report;
 mod target;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -118,3 +120,6 @@ pub fn execute(
 
 mod extract;
 pub use extract::{extract_csv, read_request};
+pub mod cutover;
+pub mod opening;
+pub mod pipeline;
