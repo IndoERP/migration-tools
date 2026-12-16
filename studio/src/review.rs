@@ -45,7 +45,7 @@ impl Studio {
             match panel {
                 PanelKind::Quality => {
                     if let Some(report) = &self.report {
-                        if let Some(id) = quality(ui, report) {
+                        if let Some(id) = quality(ui, report, &mut self.audit_list) {
                             self.selected = Some(id);
                             self.hide_inspector = false;
                             self.fit = true;
@@ -110,7 +110,14 @@ impl Studio {
     }
 }
 
-fn quality(ui: &mut Ui, report: &Audit) -> Option<u32> {
+#[derive(Default)]
+pub(super) struct AuditList {
+    query: String,
+    group_step: bool,
+    pager: table::Pager,
+}
+
+fn quality(ui: &mut Ui, report: &Audit, list: &mut AuditList) -> Option<u32> {
     let stats = &report.stats;
     let counts = [
         ("Accepted", stats.written, SUCCESS),
@@ -150,6 +157,37 @@ fn quality(ui: &mut Ui, report: &Audit) -> Option<u32> {
             num(report.rejected)
         ));
         ui.horizontal(|ui| {
+            let search = ui
+                .add(
+                    TextEdit::singleline(&mut list.query)
+                        .hint_text("Filter by record, step or reason")
+                        .desired_width(360.)
+                        .margin(6.),
+                )
+                .changed();
+            if ui.checkbox(&mut list.group_step, "Group by step").changed() || search {
+                list.pager.reset();
+            }
+            if button(ui, "Reset", false).clicked() {
+                *list = Default::default();
+            }
+        });
+        let query = list.query.trim().to_lowercase();
+        let mut rows: Vec<_> = report
+            .samples
+            .iter()
+            .filter(|issue| {
+                query.is_empty()
+                    || issue.reason.to_lowercase().contains(&query)
+                    || issue.row.to_string() == query
+                    || format!("#{:02}", issue.node) == query
+            })
+            .collect();
+        if list.group_step {
+            rows.sort_by_key(|issue| issue.node);
+        }
+        let range = list.pager.range(ui, rows.len());
+        ui.horizontal(|ui| {
             ui.add_sized(
                 [76., 18.],
                 Label::new(RichText::new("RECORD").color(DIM).size(11.)),
@@ -160,24 +198,36 @@ fn quality(ui: &mut Ui, report: &Audit) -> Option<u32> {
             );
             caption(ui, "REASON");
         });
-        ScrollArea::vertical().max_height(228.).show(ui, |ui| {
-            for issue in &report.samples {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [76., 22.],
-                        Label::new(RichText::new(num(issue.row)).monospace()),
-                    );
-                    if ui
-                        .add_sized([70., 22.], Button::new(format!("#{:02}", issue.node)))
-                        .on_hover_text("Inspect this step")
-                        .clicked()
-                    {
-                        inspect = Some(issue.node);
+        ScrollArea::vertical()
+            .id_salt(("issues", range.start, list.group_step, &query))
+            .max_height(195.)
+            .show(ui, |ui| {
+                let mut last = None;
+                for &issue in &rows[range] {
+                    if list.group_step && last != Some(issue.node) {
+                        table::group(
+                            ui,
+                            &format!("Step #{:02}", issue.node),
+                            rows.iter().filter(|r| r.node == issue.node).count(),
+                        );
+                        last = Some(issue.node);
                     }
-                    ui.label(&issue.reason);
-                });
-            }
-        });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [76., 22.],
+                            Label::new(RichText::new(num(issue.row)).monospace()),
+                        );
+                        if ui
+                            .add_sized([70., 22.], Button::new(format!("#{:02}", issue.node)))
+                            .on_hover_text("Inspect this step")
+                            .clicked()
+                        {
+                            inspect = Some(issue.node);
+                        }
+                        ui.label(&issue.reason);
+                    });
+                }
+            });
     }
     ui.separator();
     ui.horizontal(|ui| {

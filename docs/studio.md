@@ -1,6 +1,21 @@
 # Migration Studio
 
-Migration Studio opens on the project board. The desktop, streaming runner, metadata inspector and built-in MCP server run locally in Rust. They work without a Python installation. A separate migration engine handles authorized ERP writes.
+Migration Studio opens on the project board. The desktop, streaming runner, metadata inspector and built-in MCP server run locally in Rust. They work without a Python installation. For single-company imports, open **ERP delivery** on a saved workflow. The built-in [native delivery engine](native-delivery.md) supports local QA, separate confirmation for the destination and read-back. Existing YAML plans and specialized business workflows continue to use the Python package.
+
+## Find rows in a list
+
+Use the arrows or edit the page number to jump directly. Choose 5, 10, 25, 50 or 100 rows. Filtering returns to the first page. Group headings count every match across pages and repeat when a group continues. The view keeps the original workflow numbers and field identities.
+
+| List | Find and group |
+| --- | --- |
+| Workflows | Search steps, files or models. Filter by status and group by status or model. |
+| Source models | Filter by template or custom model and group by namespace. |
+| Mappings | Search fields and checkpoints. Filter by scope or type, then group by either one. |
+| Field editor | Group by status, requirement or transformation. Editing changes the original field. |
+| Data quality | Search the sampled rejections by record, step or reason. Group by step and click its number to inspect it. |
+| Workflow checks | Filter by result or filtered rows. Group by result or reason. |
+
+These controls affect display only. **Validate all**, **Export all** and **Check all** keep their full project scope. **Copy report** includes the original sample.
 
 ## Open a project
 

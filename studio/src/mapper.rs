@@ -1,14 +1,24 @@
 //! Editable draft. Cancel drops all changes without mutating the canvas.
 use super::catalog::TEMPLATES;
 use super::*;
+use crate::table::{Pager, group, select};
 use erp_flow_core::{Field, Mapping};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const TRANSFORMS: [&str; 8] = [
     "copy", "trim", "upper", "lower", "integer", "decimal", "boolean", "date",
 ];
 const ROW: f32 = 42.;
 const CONTROL: f32 = 28.;
+const FILTERS: &[&str] = &[
+    "All fields",
+    "Needs attention",
+    "Ready",
+    "Required",
+    "Optional",
+    "Constants",
+];
+const GROUPS: &[&str] = &["No grouping", "By status", "By requirement", "By transform"];
 
 pub(super) struct Editor {
     node: Node,
@@ -17,6 +27,102 @@ pub(super) struct Editor {
     template: usize,
     confirm_replace: bool,
     scroll_to: Option<usize>,
+    list: FieldList,
+    pager: Pager,
+}
+
+#[derive(Default)]
+struct FieldList {
+    query: String,
+    filter: usize,
+    grouping: usize,
+    // Keep a text editor mounted while typing a value that changes its status.
+    editing: Option<(usize, &'static str)>,
+}
+
+impl FieldList {
+    fn controls(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 413.).max(190.);
+            changed |= ui
+                .add(
+                    TextEdit::singleline(&mut self.query)
+                        .desired_width(width)
+                        .hint_text("Search source, target or transform"),
+                )
+                .changed();
+            changed |= select(ui, "field-filter", &mut self.filter, FILTERS, 143.);
+            changed |= select(ui, "field-group", &mut self.grouping, GROUPS, 143.);
+            if tool(ui, "redo", "Reset", false).clicked() {
+                *self = Self::default();
+                changed = true;
+            }
+        });
+        if changed {
+            self.editing = None;
+        }
+        changed
+    }
+
+    fn rows(
+        &self,
+        fields: &[Field],
+        issues: &[Option<&str>],
+    ) -> BTreeMap<&'static str, Vec<usize>> {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        let query = self.query.trim().to_lowercase();
+        for (i, field) in fields.iter().enumerate() {
+            if let Some((id, name)) = self.editing
+                && id == i
+            {
+                groups.entry(name).or_default().push(i);
+                continue;
+            }
+            let status = if issues[i].is_some() {
+                "Needs attention"
+            } else {
+                "Ready"
+            };
+            let required = if field.required {
+                "Required"
+            } else {
+                "Optional"
+            };
+            let matches = match FILTERS[self.filter] {
+                "All fields" => true,
+                "Constants" => field.source.is_empty() && !field.fallback.is_empty(),
+                value => value == status || value == required,
+            };
+            if !matches {
+                continue;
+            }
+            if !query.is_empty()
+                && ![&field.source, &field.target, &field.transform]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&query))
+            {
+                continue;
+            }
+            let name = match GROUPS[self.grouping] {
+                "By status" => status,
+                "By requirement" => required,
+                "By transform" => TRANSFORMS
+                    .into_iter()
+                    .find(|v| *v == field.transform)
+                    .unwrap_or("Unknown transform"),
+                _ => "",
+            };
+            groups.entry(name).or_default().push(i);
+        }
+        groups
+    }
+}
+
+enum FieldAction {
+    Editing,
+    Move(usize),
+    Remove,
 }
 
 fn match_header(target: &str, headers: &[String]) -> Option<String> {
@@ -161,6 +267,8 @@ impl Editor {
             template,
             confirm_replace: false,
             scroll_to: None,
+            list: FieldList::default(),
+            pager: Pager::default(),
         }
     }
 
@@ -315,9 +423,23 @@ impl Editor {
     }
 
     fn table(&mut self, ui: &mut Ui) {
+        let focus = self.scroll_to.take();
+        if let Some(index) = focus {
+            self.list = FieldList::default();
+            self.pager.reveal(index);
+        }
+        let changed = self.list.controls(ui);
+        if changed {
+            self.pager.reset();
+        }
         let headers = self.headers.as_deref().ok();
         let issues = field_issues(&self.mapping, headers);
         let count = self.mapping.fields.len();
+        let groups = self.list.rows(&self.mapping.fields, &issues);
+        let total = groups.values().map(Vec::len).sum();
+        let page = self.pager.page();
+        let range = self.pager.range(ui, total);
+        self.list.editing = None;
         let width = ui.available_width();
         ui.spacing_mut().item_spacing.y = 0.;
         let (header, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
@@ -342,42 +464,69 @@ impl Editor {
         let mut scroll = ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, false]);
-        if let Some(index) = self.scroll_to.take() {
-            scroll = scroll.vertical_scroll_offset(index as f32 * ROW);
+        if changed || page != self.pager.page() || focus.is_some() {
+            let offset = focus
+                .filter(|i| range.contains(i))
+                .map_or(0, |i| i - range.start);
+            scroll = scroll.vertical_scroll_offset(offset as f32 * ROW);
         }
         let mut change = None;
-        if count == 0 {
+        if total == 0 {
             let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             glyph(ui, area.center() - vec2(0., 19.), 24., "map", DIM);
             ui.painter().text(
                 area.center() + vec2(0., 13.),
                 Align2::CENTER_CENTER,
-                "Use a template or add a field to start mapping.",
+                if count == 0 {
+                    "Use a template or add a field to start mapping."
+                } else {
+                    "No fields match these filters."
+                },
                 FontId::proportional(14.),
                 DIM,
             );
         } else {
-            scroll.show_rows(ui, ROW, count, |ui, range| {
-                for i in range {
-                    ui.push_id(i, |ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
-                        if let Some(action) = field_row(
-                            ui,
-                            rect,
-                            &mut self.mapping.fields[i],
-                            headers,
-                            issues[i],
-                            i,
-                            count,
-                        ) {
-                            change = Some(action);
-                        }
-                    });
+            scroll.show(ui, |ui| {
+                let mut offset = 0;
+                for (name, indices) in groups {
+                    let start = range.start.saturating_sub(offset);
+                    let end = range.end.saturating_sub(offset).min(indices.len());
+                    offset += indices.len();
+                    if start >= end {
+                        continue;
+                    }
+                    if !name.is_empty() {
+                        group(ui, name, indices.len());
+                    }
+                    for pos in start..end {
+                        let i = indices[pos];
+                        ui.push_id(i, |ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+                            match field_row(
+                                ui,
+                                rect,
+                                &mut self.mapping.fields[i],
+                                headers,
+                                issues[i],
+                                i,
+                                [
+                                    pos.checked_sub(1).map(|j| indices[j]),
+                                    indices.get(pos + 1).copied(),
+                                ],
+                            ) {
+                                Some(FieldAction::Editing) => self.list.editing = Some((i, name)),
+                                Some(action) => change = Some((i, action)),
+                                None => {}
+                            }
+                        });
+                    }
                 }
             });
         }
-        if let Some((i, to)) = change {
-            if let Some(j) = to {
+        if let Some((i, action)) = change {
+            self.list.editing = None;
+            if let FieldAction::Move(j) = action {
                 self.mapping.fields.swap(i, j)
             } else {
                 self.mapping.fields.remove(i);
@@ -469,8 +618,8 @@ fn field_row(
     headers: Option<&[String]>,
     warning: Option<&str>,
     i: usize,
-    count: usize,
-) -> Option<(usize, Option<usize>)> {
+    neighbours: [Option<usize>; 2],
+) -> Option<FieldAction> {
     let [
         number,
         source,
@@ -517,7 +666,7 @@ fn field_row(
         .on_hover_text(hint);
     let mut input = cell(ui, source);
     let edit_width = source.width() - if headers.is_some() { 36. } else { 0. };
-    entry(&mut input, edit_width, &mut field.source, "Source column");
+    let mut focused = entry(&mut input, edit_width, &mut field.source, "Source column");
     if let Some(names) = headers {
         picker(&mut input, "source", 32., RichText::new(""), |ui| {
             ui.set_min_width(source.width().max(170.));
@@ -543,7 +692,7 @@ fn field_row(
         "arrow-right",
         if warning.is_some() { GOLD } else { MINT },
     );
-    entry(
+    focused |= entry(
         &mut cell(ui, target),
         target.width(),
         &mut field.target,
@@ -570,7 +719,7 @@ fn field_row(
     } else {
         "If blank"
     };
-    entry(
+    focused |= entry(
         &mut cell(ui, fallback),
         fallback.width(),
         &mut field.fallback,
@@ -582,21 +731,29 @@ fn field_row(
         .on_hover_text("Reject blank values after applying the fallback");
     let mut buttons = cell(ui, actions);
     buttons.spacing_mut().item_spacing.x = 2.;
-    for (name, hint, enabled, to) in [
-        ("chevron-up", "Move up", i > 0, Some(i.saturating_sub(1))),
-        ("chevron-down", "Move down", i + 1 < count, Some(i + 1)),
-        ("trash", "Remove field", true, None),
+    for (name, hint, action) in [
+        (
+            "chevron-up",
+            "Move up",
+            neighbours[0].map(FieldAction::Move),
+        ),
+        (
+            "chevron-down",
+            "Move down",
+            neighbours[1].map(FieldAction::Move),
+        ),
+        ("trash", "Remove field", Some(FieldAction::Remove)),
     ] {
         if buttons
-            .add_enabled_ui(enabled, |ui| tool(ui, name, "", false))
+            .add_enabled_ui(action.is_some(), |ui| tool(ui, name, "", false))
             .inner
             .on_hover_text(hint)
             .clicked()
         {
-            return Some((i, to));
+            return action;
         }
     }
-    None
+    focused.then_some(FieldAction::Editing)
 }
 
 fn icon(ui: &mut Ui, name: &str, tint: Color32) {
@@ -628,7 +785,7 @@ fn picker(
         .response
 }
 
-fn entry(ui: &mut Ui, width: f32, value: &mut String, hint: &str) {
+fn entry(ui: &mut Ui, width: f32, value: &mut String, hint: &str) -> bool {
     ui.add_sized(
         [width, CONTROL],
         TextEdit::singleline(value)
@@ -636,7 +793,8 @@ fn entry(ui: &mut Ui, width: f32, value: &mut String, hint: &str) {
             .margin(Margin::symmetric(7, 3))
             .align(Align2::LEFT_CENTER)
             .hint_text(hint),
-    );
+    )
+    .has_focus()
 }
 
 // Use the same column edges for the fixed header and the virtualized rows.
@@ -683,6 +841,47 @@ mod tests {
 
     fn headers(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn grouped_search_keeps_original_indices_and_checks_the_full_mapping() {
+        let mut mapping = preset(0, Some(&headers(&["id", "email"])));
+        let mut list = FieldList {
+            grouping: 2,
+            query: " E ".into(),
+            ..FieldList::default()
+        };
+        let issues = field_issues(&mapping, None);
+        let groups = list.rows(&mapping.fields, &issues);
+        assert_eq!(groups["Required"], [0, 1]);
+        assert_eq!(groups["Optional"], [2]);
+        list.filter = 1;
+        assert_eq!(list.rows(&mapping.fields, &issues)["Required"], [1]);
+        mapping.fields[1].source = "full_name".into();
+        let issues = field_issues(&mapping, None);
+        list.editing = Some((1, "Required"));
+        assert_eq!(list.rows(&mapping.fields, &issues)["Required"], [1]);
+        list.editing = None;
+        assert!(list.rows(&mapping.fields, &issues).is_empty());
+    }
+
+    #[test]
+    fn constant_filter_and_transform_groups_keep_source_order() {
+        let mut fields = vec![Field::default(); 25];
+        for (i, f) in fields.iter_mut().enumerate() {
+            f.transform = if i % 2 == 0 { "trim" } else { "lower" }.into();
+            f.fallback = "value".into();
+        }
+        fields[0].source = "name".into();
+        let list = FieldList {
+            filter: 5,
+            grouping: 3,
+            ..FieldList::default()
+        };
+        let groups = list.rows(&fields, &[None; 25]);
+        assert_eq!(groups["trim"].len(), 12);
+        assert_eq!(groups["trim"][10..], [22, 24]);
+        assert_eq!(groups["lower"].len(), 12);
     }
 
     #[test]

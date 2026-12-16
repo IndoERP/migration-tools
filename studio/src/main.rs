@@ -14,6 +14,7 @@ use std::{
 };
 use tempfile::{NamedTempFile, TempDir};
 
+mod activity;
 mod canvas;
 mod catalog;
 mod discovery;
@@ -22,6 +23,7 @@ mod mcp;
 mod native_discovery;
 mod projects;
 mod review;
+mod table;
 
 const fn color(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -150,7 +152,8 @@ enum Mode {
 struct Task {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Stats>>,
-    thread: std::thread::JoinHandle<Result<Audit, String>>,
+    thread: std::thread::JoinHandle<Result<(Audit, Duration), String>>,
+    activity: activity::Activity,
     since: Instant,
     mode: Mode,
 }
@@ -179,6 +182,7 @@ struct Studio {
     elapsed: Duration,
     mode: Mode,
     report: Option<Audit>,
+    audit_list: review::AuditList,
     panel: Option<review::PanelKind>,
     library_query: String,
     hide_library: bool,
@@ -211,6 +215,7 @@ impl Studio {
             elapsed: Duration::ZERO,
             mode: Mode::Validate,
             report: None,
+            audit_list: Default::default(),
             panel: None,
             library_query: String::new(),
             hide_library: false,
@@ -451,41 +456,48 @@ impl Studio {
             Mode::Export => "Running · Streaming rows",
         }
         .into();
+        let since = Instant::now();
         let thread = std::thread::spawn(move || {
             let update = |stats: &Stats| {
                 if let Ok(mut snapshot) = shared.lock() {
                     snapshot.clone_from(stats);
                 }
             };
-            if mode == Mode::Audit {
-                audit(&job, &root, update, &stop)
+            let result = if mode == Mode::Audit {
+                audit(&job, &root, update, &stop)?
             } else {
                 let stats = if let Some((project, path)) = binding {
                     erp_flow_core::project::export_workflow(&project, &path, update, &stop)?
                 } else {
                     run(&job, &root, mode == Mode::Validate, update, &stop)?
                 };
-                Ok(Audit {
+                Audit {
                     stats,
                     rejected: 0,
                     samples: Vec::new(),
-                })
-            }
+                }
+            };
+            Ok((result, since.elapsed()))
         });
         self.mode = mode;
         self.task = Some(Task {
             thread,
             cancel,
             progress,
-            since: Instant::now(),
+            since,
+            activity: activity::Activity::default(),
             mode,
         });
     }
     fn refresh(&mut self, ctx: &Context) {
-        let Some(task) = &self.task else { return };
+        let Some(task) = &mut self.task else { return };
         self.elapsed = task.since.elapsed();
-        if let Ok(progress) = task.progress.try_lock() {
-            self.stats = progress.clone()
+        if let Ok(progress) = task.progress.try_lock()
+            && (progress.read != self.stats.read
+                || progress.per_node.len() != self.stats.per_node.len())
+        {
+            task.activity.observe(&self.stats, &progress, self.elapsed);
+            self.stats.clone_from(&progress);
         }
         if !task.thread.is_finished() {
             ctx.request_repaint_after(Duration::from_millis(32));
@@ -499,7 +511,8 @@ impl Studio {
             self.projects.saved(path);
         }
         match result {
-            Ok(Ok(result)) => {
+            Ok(Ok((result, elapsed))) => {
+                self.elapsed = elapsed;
                 self.stats.clone_from(&result.stats);
                 self.error = result.rejected > 0;
                 self.status = match task.mode {
@@ -509,6 +522,7 @@ impl Studio {
                             num(result.rejected)
                         );
                         self.report = Some(result);
+                        self.audit_list = Default::default();
                         self.panel = Some(review::PanelKind::Quality);
                         summary
                     }

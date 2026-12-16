@@ -1,0 +1,86 @@
+# Native delivery and recovery
+
+Studio can deliver a **single company, one model and one reviewed packet** through ERPForAll JSON-2. Use the [QA-only example](../examples/delivery/profile.json) with an isolated, disposable local installation. Disable scheduled work and outgoing messages there. Confirm the company, database, record rules, required fields, defaults and import permissions on that installation before preparing the packet.
+
+Keep the operator profile and checkpoint folder private. Select them independently of the project. Use environment variable **names** for credentials and never put tokens in the project, CSV or profile. The delivery section of a profile for both QA and a subsequent authorized destination has this shape.
+
+```json
+{
+  "model": "res.partner",
+  "batch_size": 200,
+  "qa": {
+    "url": "http://127.0.0.1:8070",
+    "database": "demo_qa",
+    "company": 1,
+    "token_env": "DEMO_QA_TOKEN"
+  },
+  "target": {
+    "url": "https://erpforall.example.id",
+    "database": "demo_stage",
+    "company": 42,
+    "token_env": "DEMO_STAGE_TOKEN"
+  }
+}
+```
+
+QA requires HTTP on loopback. Remote destinations require HTTPS. Configure separate databases and token variables. Confirm the endpoint behind any port forward. Omitting `target` disables Apply and makes Reconcile read QA. Adding a destination later changes the plan and requires fresh QA.
+
+## Mapped packet
+
+The delivery boundary consumes UTF-8 CSV with a header and at least one record. Studio prepares this file internally. For a synthetic model with a name and a partner relation, one example is shown below.
+
+```csv
+id,name,partner_id/id
+demo.row_1,First,demo.buyer
+demo.row_2,Second,
+```
+
+- Supply a unique qualified external ID in `id` and at least one distinct mapped field. Studio derives each ID from the source identity, company, entity alias and stable keys.
+- The source mapping includes the original `company_id` for scope validation. Studio removes it from the packet. Delivery binds `company_id/.id` independently on each endpoint and checks it again on read-back. The selected model needs a writable company relation to `res.company`.
+- Use text, selection keys, booleans, dates, UTC datetimes, integers, decimal or monetary amounts. Deliver selection keys after translation. Numeric comparison uses decimal coefficients and exponents. Blank values are checked against the actual stored values.
+- Supply qualified external IDs for many-to-one fields. For many-to-many fields, the packet accepts a quoted, comma-separated list of distinct external IDs when already resolved. Use the field name or `field/id`. A profile reference converts a single source key to an external ID. Raw destination IDs, nested lines and unresolved references are rejected. Each related row must be accessible in the selected company or shared.
+- Workflow states, approval fields and internal metadata are excluded. Sales and purchase headers must read back in draft. Use dedicated workflows for postings, stock balances, payments, reconciliation entries, payroll, protected models and document lines. No transition or approval action runs in this path.
+
+## Operator sequence
+
+1. Prepare the packet and review the selected scope and counts. Keep the mapping, packet, plan and checkpoint location stable. Use one trusted local checkpoint folder per packet. Never share folders between independent writers.
+2. Select QA explicitly. The engine snapshots and verifies the exact prepared bytes, checks metadata, validates input values and rejects duplicate external IDs before the first load. Existing exact matches count as verified. A different value or company stops the run. Delivery only submits missing records. Prevent concurrent changes to this range of external IDs while a delivery runs.
+3. Apply requires a separate operator decision and a complete QA receipt for the exact plan and packet. The engine compares selected field types, relation models and requirements. It resolves external IDs on the destination again. An earlier QA database ID never identifies a destination record.
+4. Reconcile reads every selected record and compares identity, company, mapped fields and resolved references. Progress counts rows after verification. This check covers the packet only. Complete the separate business reconciliation for balances, totals, related documents and side effects.
+
+Batches default to 200 rows and accept 1 to 1,000. The packet check limits a batch to 16 MiB of decoded cells plus framing allowance. Reduce the batch size and repeat QA if needed. The input snapshot uses temporary private disk space. Duplicate detection keeps fixed-width keys in memory and moves to a disposable SQLite index after 524,288 keys. Reserve room for both before starting.
+
+## Interruptions and conflicts
+
+The local `delivery-v1.json` receipt tracks QA and destination progress independently, including a digest of the ordered target identities. It contains counts, flags and digests. Protect it as private evidence. The receipt assumes a trusted operator directory. The operator must authorize each write stage separately.
+
+The writer locks the checkpoint directory and durably marks the batch pending **before** sending a load. It persists a digest of the returned IDs, checks them against external IDs and reads back the values before clearing the pending flag. A cancelled run can leave committed batches. A lost reply or incomplete response stops the run.
+
+Stop and inspect the target and receipt after an error. Keep the same checkpoint and never delete the pending flag to force a retry. When explicitly authorized to resume the same stage, Studio rechecks all previously verified rows and the pending batch. Missing records in a protected batch, conflicting values or a changed verified identity stop the run. A pending batch that now matches exactly, including any confirmed response IDs, can be adopted without replay. A failed QA recheck invalidates the earlier success. A changed source packet or endpoint needs investigation, then new QA in a separate directory once the earlier result is resolved.
+
+## Try the desktop workflow
+
+Copy [the contact project](../examples/delivery) to a private folder. Open `contacts.studio.json` and select **Company contacts → ERP delivery → Choose profile**. In the private copy of `profile.json`, set an absolute checkpoint directory and the isolated ERP endpoint. Supply the token through the named environment variable when launching Studio. Keep the endpoint available throughout the test.
+
+**Prepare packet** works with the saved input CSV. To read Odoo during preparation, supply a [native extraction request](native-connectors.md) in the optional `source` property. Select exactly the same single company as `source_company` and include `company_id`. The profile must identify the selected workflow. The mapped columns include `company_id` and the ordered `keys` used to generate the stable identity. Keep the same `source_id`, `alias` and keys across runs. Changing them can create duplicate business records under different external IDs.
+
+Optional `selections` maps each output field to a dictionary of source values and target keys. An unlisted value stops preparation. Optional `references` maps a field to the alias of an already delivered entity with a single key in the same source and company. For instance, `{"references":{"parent_id":"organizations"}}` resolves a source parent key through that alias.
+
+Choose **Run QA** and type the local database name. If the profile also specifies a destination, **Apply to ERP** becomes available once QA is verified. Check the destination and confirm its database name separately. **Reconcile** reads the mapped fields back. Counts on the stage cards come from actual work. QA and destination counters advance on verified batches. A moving indicator with no total means the job is still measuring or waiting for a reply. **Stop** requests cancellation at a safe boundary. Opening a project, running local validation or using the built-in MCP server cannot start delivery.
+
+## Existing projects and cutover
+
+- **Inspect checkpoint** opens a legacy SQLite ledger read-only and reports verified, archived, unresolved, in-flight and incomplete work. It leaves the schema and receipts intact. To guard a new entity against a previous run, bind the private profile's `legacy` object to the original absolute `path`, `namespace`, `snapshot`, `generation` and optional `target_id`. Keep its companion lock. Studio checks the source, company, destination, run status and receipt digest. Existing receipts for the alias require separate reconciliation. Do not rename the alias to repeat an earlier import.
+- **Check cutover** validates a resolved JSON plan with an `entities` object. **Opening files** uses a separate [preparation profile](../examples/cutover/prepare.json). Copy the three referenced CSVs with it to a private folder. Studio groups ledger, stock and order inputs, then verifies six local tables in a content-addressed directory. Neither action posts entries or imports balances.
+- Projects tagged with a catalog or provenance file open in review mode. A locally registered, fingerprinted verifier can check one workflow or the entire project offline. Successful historical comparisons do not authorize delivery. Prepare a fresh business selection with current source and destination checks before any new migration.
+- **Migration status** reads the registered verifier's local checkpoint. **Check all** lists matches and holds for the whole project. Search, select **Stopped** and group **By reason** to locate holds. Group totals include all matching pages. The project cards always show the full run.
+
+A historical namespace, snapshot or generation change invalidates the QA receipt even if the exported bytes are identical. For a mixed batch, Studio records which rows already existed and their identity digest before loading the missing rows. Older pending attempts without sufficient identity evidence stop for manual inspection. Freeze concurrent imports to the same external IDs for the entire run. The checkpoint lock covers one directory and the ERP load operation can update an ID created concurrently elsewhere.
+
+## Offline report checks
+
+In **ERP delivery**, choose **Check report** and open a single JSON file of up to 64 MiB. Keep it private. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.
+
+- For [monthly ledger controls](../examples/delivery/periods.json), supply `kind` equal to `ledger_periods`. Normalize both sides to the same company, month, account and currency identifiers. Use decimal strings and a shared precision of 0–38 decimal places. Each key may appear once per side. Differences in line counts and movements are checked separately from closing balances. A discrepancy carries forward through active months of that company even if the account goes dormant.
+- For [analytic allocations](../examples/delivery/analytic.json), use `analytic_projection`. Supply the source and destination company IDs, a one-to-one account mapping with source root plans, source distributions and projected results keyed by source record ID. Use positive numeric IDs and percentages with at most six decimal places. Composite keys use comma-separated IDs. The check reports missing, unexpected, invalid or changed rows.
+- For an expansion check, supply `request`, `summary` and `expanded` without a top-level `kind`. Use the same report, companies, dates and options, changing only `unfold_all` from false to true. For Partner Ledger also include `partner` with `columns` holding the three zero-based debit, credit and balance positions in each row's cells and `pages` containing every additional page with its `parent`, `offset` and `lines`. The opening row does not count toward page offsets. Without those details, extra page markers indicate partial coverage. Expansion checks internal consistency only.

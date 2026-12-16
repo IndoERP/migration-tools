@@ -72,13 +72,18 @@ fn track(p: &Painter, path: &[[Pos2; 4]], tint: Color32, phase: Option<f32>) {
             Color32::TRANSPARENT,
             Stroke::new(1.8, tint),
         );
+        let mut tip = None;
         if let Some(t) = phase {
             let local = t * path.len() as f32 - index as f32;
             if (0.0..1.0).contains(&local) {
-                p.circle_filled(curve.sample(local), 3.5, TEXT);
+                tip = Some(curve.sample(local));
             }
         }
         p.add(curve);
+        if let Some(tip) = tip {
+            p.circle_filled(tip, 6., tint.gamma_multiply(0.24));
+            p.circle_filled(tip, 3., TEXT);
+        }
     }
 }
 
@@ -160,9 +165,19 @@ impl Studio {
         let z = self.zoom;
         let (_, name, tint, _, _) = spec(&n.kind);
         let selected = self.selected == Some(n.id);
+        // A filter can be busy even while its output stays at zero.
+        let phase = self.task.as_ref().and_then(|task| {
+            let upstream = self
+                .job
+                .links
+                .iter()
+                .find(|l| l.to == n.id)
+                .map_or(n.id, |l| l.from);
+            task.activity.phase(upstream, self.elapsed)
+        });
         let edge = if selected {
             MINT
-        } else if hovered {
+        } else if hovered || phase.is_some() {
             tint
         } else {
             LINE.lerp_to_gamma(DIM, 0.21)
@@ -222,9 +237,20 @@ impl Studio {
             if n.key.is_empty() { GOLD } else { TEXT },
         );
         p.line_segment([at(13., 80.), at(153., 80.)], Stroke::new(1., LINE));
+        if let Some(phase) = phase {
+            activity::shine(p, at(13., 80.), at(153., 80.), tint, phase);
+        }
         let count = self.stats.per_node.get(&n.id);
         let stats = count.map(|v| format!("{} rows", num(*v))).unwrap_or(detail);
-        let color = if count.is_some() { SUCCESS } else { DIM };
+        let color = if count.is_none() {
+            DIM
+        } else if phase.is_some() {
+            tint
+        } else if self.task.is_some() || self.error {
+            TEXT
+        } else {
+            SUCCESS
+        };
         if compact {
             single_line(
                 p,
@@ -454,7 +480,10 @@ impl Studio {
                 } else {
                     BLUE.lerp_to_gamma(DIM, 0.45)
                 };
-                let phase = (running && done).then(|| (self.elapsed.as_secs_f32() * 0.78).fract());
+                let phase = self
+                    .task
+                    .as_ref()
+                    .and_then(|task| task.activity.phase(link.from, self.elapsed));
                 track(
                     &painter,
                     &route(a.right_center(), b.left_center(), &cards, z),

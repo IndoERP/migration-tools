@@ -307,7 +307,7 @@ pub(super) struct Discovery {
     selected: String,
     details: Option<Metadata>,
     module: String,
-    filter: String,
+    models: ModelTable,
     field_filter: String,
     error: String,
     pending: Option<Request>,
@@ -398,7 +398,7 @@ fn choice(ui: &mut Ui, name: &str, title: &str, detail: Option<&str>, active: bo
     clicked
 }
 
-fn search(ui: &mut Ui, value: &mut String, hint: &str) {
+fn search(ui: &mut Ui, value: &mut String, hint: &str) -> bool {
     let response = ui.add_sized(
         [ui.available_width(), 31.],
         TextEdit::singleline(value)
@@ -418,6 +418,144 @@ fn search(ui: &mut Ui, value: &mut String, hint: &str) {
         "search",
         DIM,
     );
+    response.changed()
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum ModelFilter {
+    #[default]
+    All,
+    Template,
+    Manual,
+    Custom,
+}
+
+impl ModelFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All models",
+            Self::Template => "With template",
+            Self::Manual => "Without template",
+            Self::Custom => "Custom (x_)",
+        }
+    }
+
+    fn includes(self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Template | Self::Manual => {
+                catalog::TEMPLATES.iter().any(|t| t.model == name) == (self == Self::Template)
+            }
+            Self::Custom => name.starts_with("x_"),
+        }
+    }
+}
+
+// Only model names are available at discovery time. The namespace is factual,
+// whereas the module that owns a custom model can only be suggested.
+fn namespace(model: &str) -> &str {
+    model
+        .split_once('.')
+        .map_or("No namespace", |(head, _)| head)
+}
+
+#[derive(Default)]
+struct ModelTable {
+    query: String,
+    filter: ModelFilter,
+    grouped: bool,
+    pager: crate::table::Pager,
+    page: std::ops::Range<usize>,
+    rows: Vec<usize>,
+    counts: std::collections::BTreeMap<String, usize>,
+}
+
+impl ModelTable {
+    // Keep original indices and rebuild only when the source or controls change.
+    fn rebuild(&mut self, models: &[String]) {
+        self.pager.reset();
+        self.rows.clear();
+        self.counts.clear();
+        let query = self.query.trim().to_ascii_lowercase();
+        for (index, model) in models.iter().enumerate() {
+            if self.filter.includes(model)
+                && (query.is_empty() || model.to_ascii_lowercase().contains(&query))
+            {
+                self.rows.push(index);
+            }
+        }
+        if self.grouped {
+            self.rows.sort_by_key(|&i| namespace(&models[i]));
+            for group in self
+                .rows
+                .chunk_by(|&a, &b| namespace(&models[a]) == namespace(&models[b]))
+            {
+                self.counts
+                    .insert(namespace(&models[group[0]]).to_owned(), group.len());
+            }
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, models: &[String], selected: &str) -> Option<String> {
+        caption(ui, "SOURCE MODELS");
+        let mut changed = search(ui, &mut self.query, "Search models");
+        ui.horizontal(|ui| {
+            let previous = self.filter;
+            ComboBox::from_id_salt("model-filter")
+                .width(166.)
+                .selected_text(previous.label())
+                .show_ui(ui, |ui| {
+                    for kind in [
+                        ModelFilter::All,
+                        ModelFilter::Template,
+                        ModelFilter::Manual,
+                        ModelFilter::Custom,
+                    ] {
+                        ui.selectable_value(&mut self.filter, kind, kind.label());
+                    }
+                });
+            changed |= self.filter != previous;
+            changed |= ui
+                .checkbox(&mut self.grouped, "Group by namespace")
+                .changed();
+        });
+        if changed {
+            self.rebuild(models);
+        }
+        let range = self.pager.range(ui, self.rows.len());
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("models")
+            .auto_shrink([false, false]);
+        if changed || range != self.page {
+            scroll = scroll.vertical_scroll_offset(0.);
+            self.page = range;
+        }
+        ui.spacing_mut().item_spacing.y = 2.;
+        let mut pick = None;
+        scroll.show(ui, |ui| {
+            if self.rows.is_empty() {
+                ui.colored_label(DIM, "No matching models.");
+            }
+            let mut previous = None;
+            for &index in &self.rows[self.page.clone()] {
+                let name = &models[index];
+                let key = namespace(name);
+                if self.grouped && previous != Some(key) {
+                    crate::table::group(ui, key, self.counts[key]);
+                    previous = Some(key);
+                }
+                let current = name == selected;
+                if ui
+                    .push_id(index, |ui| choice(ui, "table", name, None, current))
+                    .inner
+                    && !current
+                {
+                    pick = Some(name.clone());
+                }
+            }
+        });
+        pick
+    }
 }
 
 fn notice(ui: &mut Ui, message: &str, tint: Color32) {
@@ -614,6 +752,7 @@ impl Discovery {
         match task.worker.join().unwrap_or_else(|_| Err(FAILED.into())) {
             Err(e) => self.error = e,
             Ok(result) if self.selected.is_empty() => {
+                self.models.rebuild(&result.models);
                 self.inventory = Some(result);
             }
             Ok(result) => {
@@ -869,28 +1008,13 @@ impl Discovery {
         ui.add_space(5.);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.;
-            let sidebar = (ui.available_width()*0.26).clamp(242., 330.);
+            let sidebar = (ui.available_width()*0.32).clamp(396., 460.);
             frame().inner_margin(12).show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(sidebar);
-                    caption(ui, "SOURCE MODELS");
-                    search(ui, &mut self.filter, "Search models");
-                    let query = self.filter.trim().to_ascii_lowercase();
-                    let rows: Vec<_> = inventory.models.iter()
-                        .filter(|m| query.is_empty() || m.to_ascii_lowercase().contains(&query)).collect();
-                    if rows.is_empty() {
-                        ui.colored_label(DIM, "No matching models.");
+                    if let Some(model) = self.models.show(ui, &inventory.models, &self.selected) {
+                        pick = Some(model);
                     }
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    ScrollArea::vertical().id_salt("models").auto_shrink([false,false])
-                        .show_rows(ui,30.,rows.len(),|ui,range|{
-                            for i in range {
-                                let model = rows[i];
-                                if choice(ui, "table", model, None, model == &self.selected) && model != &self.selected {
-                                    pick = Some(model.clone());
-                                }
-                            }
-                        });
                 });
             });
             frame().inner_margin(16).show(ui,|ui| {
@@ -1111,8 +1235,13 @@ fn fields_panel(
     ui.separator();
     ui.horizontal(|ui| {
         caption(ui, "TARGET MODULE");
+        let reserve = if modules.is_empty() {
+            0.
+        } else {
+            166. + ui.spacing().item_spacing.x
+        };
         ui.add_sized(
-            [210., 30.],
+            [(ui.available_width() - reserve).clamp(100., 210.), 30.],
             TextEdit::singleline(module)
                 .align(Align2::LEFT_CENTER)
                 .hint_text("Technical name"),
@@ -1221,6 +1350,39 @@ mod tests {
     }
 
     #[test]
+    fn model_groups_keep_source_indices_and_filtered_totals() {
+        let mut models = vec![
+            "x_custom".to_string(),
+            "res.partner".into(),
+            "demo.route".into(),
+        ];
+        models.extend((0..13).map(|i| format!("demo.item_{i}")));
+        let mut table = ModelTable::default();
+        table.rebuild(&models);
+        assert_eq!(table.rows, (0..models.len()).collect::<Vec<_>>());
+        table.grouped = true;
+        table.query = " ITEM ".into();
+        table.rebuild(&models);
+        assert_eq!(table.rows, (3..16).collect::<Vec<_>>());
+        assert_eq!(table.counts["demo"], 13);
+        table.query.clear();
+        table.filter = ModelFilter::Template;
+        table.rebuild(&models);
+        assert_eq!(table.rows, [1]);
+        table.filter = ModelFilter::Manual;
+        table.rebuild(&models);
+        assert!(!table.rows.contains(&1));
+        assert_eq!(table.counts["demo"], 14);
+        table.filter = ModelFilter::Custom;
+        table.rebuild(&models);
+        assert_eq!(table.rows, [0]);
+        assert_eq!(table.counts["No namespace"], 1);
+        table.query = "missing".into();
+        table.rebuild(&models);
+        assert!(table.rows.is_empty() && table.counts.is_empty());
+    }
+
+    #[test]
     fn primary_actions_and_field_columns_fit_desktop_sizes() {
         let ctx = Context::default();
         chrome::theme(&ctx);
@@ -1254,12 +1416,23 @@ mod tests {
                 let labels = render(&mut page);
                 assert!(screen.contains_rect(labels["Discover source"]));
             }
+            let models = (0..23)
+                .map(|i| format!("demo.item_{i}"))
+                .collect::<Vec<_>>();
+            page.models.grouped = true;
+            page.models.rebuild(&models);
             page.inventory = Some(Metadata {
-                models: vec!["demo.item".into()],
+                models,
+                modules: vec!["demo".into()],
                 ..Metadata::default()
             });
-            page.select("demo.item".into());
-            assert!(screen.contains_rect(render(&mut page)["Inspect fields"]));
+            page.select("demo.item_0".into());
+            let labels = render(&mut page);
+            assert_eq!(page.models.page, 0..10);
+            assert!(screen.contains_rect(labels["Inspect fields"]));
+            assert!(screen.contains_rect(labels["demo.item_1"]));
+            assert!(labels["demo.item_1"].right() < labels["Inspect fields"].left());
+            assert!(!labels.contains_key("demo.item_10"));
             let mut id = info("id", "integer");
             id.required = true;
             page.details = Some(Metadata {

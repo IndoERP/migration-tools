@@ -1,8 +1,10 @@
 //! The manifest owns workflow order. Each workflow remains a standalone job.
+mod delivery;
+mod monitor;
 mod reference;
 mod sources;
 use super::*;
-use erp_flow_core::project::{Project, WorkflowResult, run_project};
+use erp_flow_core::project::{Project, WorkflowResult, observe_project};
 use sha2::{Digest, Sha256};
 use std::fs;
 
@@ -14,13 +16,15 @@ pub(super) struct Projects {
     run: Option<Batch>,
     demo: Option<TempDir>,
     sources: Option<sources::Sources>,
+    delivery: Option<delivery::Delivery>,
     references: bool,
 }
 
 struct Batch {
     cancel: Arc<AtomicBool>,
-    progress: Arc<Mutex<(usize, u64)>>,
-    thread: std::thread::JoinHandle<Result<Vec<WorkflowResult>, String>>,
+    progress: Arc<Mutex<monitor::Snapshot>>,
+    monitor: monitor::Monitor,
+    thread: std::thread::JoinHandle<Result<(Vec<WorkflowResult>, Duration), String>>,
     write: bool,
     started: Instant,
 }
@@ -32,6 +36,9 @@ struct Board {
     rows: Vec<Workflow>,
     selected: usize,
     query: String,
+    pager: table::Pager,
+    filter: usize,
+    group_by: usize,
     summary: String,
 }
 
@@ -44,11 +51,38 @@ struct Workflow {
     title: String,
     steps: Vec<(u32, String, String)>,
     problem: Option<String>,
-    result: Option<(String, u64)>,
+    result: Option<(&'static str, Stats)>,
     receipt: Result<bool, String>,
 }
 
+const STATUSES: [&str; 5] = [
+    "All statuses",
+    "Not run",
+    "Checked",
+    "Receipt",
+    "Needs review",
+];
+
 impl Workflow {
+    fn status_id(&self) -> usize {
+        if self.problem.is_some() || self.receipt.is_err() {
+            4
+        } else if self.result.is_some() {
+            2
+        } else if self.receipt == Ok(true) {
+            3
+        } else {
+            1
+        }
+    }
+    fn model(&self) -> &str {
+        self.steps
+            .iter()
+            .find(|(_, kind, _)| kind == "module")
+            .map(|(_, _, label)| label.split("   ·   ").next().unwrap_or(""))
+            .filter(|name| !name.is_empty())
+            .unwrap_or("No model")
+    }
     fn read(path: Option<PathBuf>) -> Self {
         let Some((job, root)) = path
             .as_deref()
@@ -95,6 +129,12 @@ impl Workflow {
 }
 
 impl Board {
+    fn reveal_selected(&mut self) {
+        self.query.clear();
+        self.filter = 0;
+        self.group_by = 0;
+        self.pager.reveal(self.selected);
+    }
     fn open(file: PathBuf) -> Result<Self, String> {
         let project = Project::load(&file)?;
         let mut board = Self {
@@ -104,6 +144,9 @@ impl Board {
             rows: vec![],
             selected: 0,
             query: String::new(),
+            pager: table::Pager::default(),
+            filter: 0,
+            group_by: 0,
             summary: String::new(),
         };
         board.refresh();
@@ -123,8 +166,8 @@ impl Board {
         next.save(&self.file)?;
         self.project = next;
         self.selected = selected;
-        self.query.clear();
         self.refresh();
+        self.reveal_selected();
         Ok(())
     }
     fn attach(&mut self, paths: &[PathBuf]) -> Result<(), String> {
@@ -236,7 +279,12 @@ impl Projects {
         self.current.as_ref().map(|b| b.file.as_path())
     }
     pub(super) fn busy(&self) -> bool {
-        self.run.is_some() || self.sources.as_ref().is_some_and(sources::Sources::busy)
+        self.run.is_some()
+            || self.sources.as_ref().is_some_and(sources::Sources::busy)
+            || self
+                .delivery
+                .as_ref()
+                .is_some_and(delivery::Delivery::running)
     }
     pub(super) fn saved(&mut self, path: &Path) {
         if let Some(b) = &mut self.current
@@ -245,6 +293,7 @@ impl Projects {
         {
             b.selected = i;
             b.refresh();
+            b.reveal_selected();
         }
     }
     fn start(&mut self, write: bool, resume: bool) -> Result<(), String> {
@@ -277,34 +326,40 @@ impl Projects {
         let file = b.file.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let progress = Arc::new(Mutex::new((0, 0)));
+        let progress = Arc::new(Mutex::new(monitor::Snapshot::default()));
         let live = progress.clone();
+        let started = Instant::now();
         let thread = std::thread::spawn(move || {
-            run_project(
+            let results = observe_project(
                 &file,
                 write,
                 resume,
-                |i, stats| {
+                |i, phase, stats| {
                     if let Ok(mut p) = live.lock() {
-                        *p = (i, stats.read);
+                        p.record(i, phase, stats);
                     }
                 },
                 &stop,
-            )
+            )?;
+            Ok((results, started.elapsed()))
         });
         self.run = Some(Batch {
             thread,
             cancel,
             progress,
             write,
-            started: Instant::now(),
+            started,
+            monitor: monitor::Monitor::default(),
         });
         Ok(())
     }
     fn poll(&mut self, ctx: &Context) {
-        let Some(task) = &self.run else { return };
+        let Some(task) = &mut self.run else { return };
         if !task.thread.is_finished() {
-            ctx.request_repaint_after(Duration::from_millis(80));
+            if let Ok(snapshot) = task.progress.try_lock() {
+                task.monitor.observe(&snapshot, task.started.elapsed());
+            }
+            ctx.request_repaint_after(Duration::from_millis(32));
             return;
         }
         let task = self.run.take().unwrap();
@@ -314,8 +369,8 @@ impl Projects {
             .join()
             .unwrap_or_else(|_| Err("Project worker stopped unexpectedly.".into()))
         {
-            Ok(results) => {
-                let mut count = 0;
+            Ok((results, elapsed)) => {
+                let mut totals = monitor::Totals::default();
                 for (row, result) in b.rows.iter_mut().zip(results) {
                     let status = if result.skipped {
                         "Verified"
@@ -324,14 +379,16 @@ impl Projects {
                     } else {
                         "Validated"
                     };
-                    row.result = Some((status.into(), result.stats.written));
-                    count += result.stats.written;
+                    totals.add(&result.stats, result.skipped);
+                    row.result = Some((status, result.stats));
+                    if task.write {
+                        row.receipt = Ok(true);
+                    }
                 }
                 b.summary = format!(
-                    "{} workflows   ·   {} accepted   ·   {:.2}s",
+                    "{} workflows   ·   {}",
                     b.rows.len(),
-                    num(count),
-                    task.started.elapsed().as_secs_f64()
+                    totals.summary(elapsed)
                 );
             }
             Err(err) => {
@@ -339,9 +396,9 @@ impl Projects {
                 b.selected = task
                     .progress
                     .lock()
-                    .map_or(0, |p| p.0)
+                    .map_or(0, |p| p.index)
                     .min(b.rows.len().saturating_sub(1));
-                b.query.clear();
+                b.reveal_selected();
                 self.notice = Some(
                     if task.write && b.rows.iter().any(|r| r.receipt == Ok(true)) {
                         format!("{err} · Completed files remain. Use Resume after review.")
@@ -364,6 +421,7 @@ enum Action {
     Edit(Option<u32>),
     Map(u32),
     Run(bool, bool),
+    Delivery,
     Back,
 }
 
@@ -381,6 +439,12 @@ impl Studio {
         let hub = &mut self.projects;
         hub.notice = None;
         match action {
+            Action::Delivery => {
+                if self.dirty || hub.busy() {
+                    return Err("Finish the current task and save canvas edits first.".into());
+                }
+                hub.delivery = Some(delivery::Delivery::default());
+            }
             Action::Back => hub.visible = false,
             Action::Run(write, resume) => {
                 if self.dirty {
@@ -508,6 +572,20 @@ impl Studio {
     pub(super) fn project_screen(&mut self, ui: &mut Ui) {
         let hub = &mut self.projects;
         hub.poll(ui.ctx());
+        if let Some(page) = &mut hub.delivery
+            && let Some(board) = &hub.current
+        {
+            let close = CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(BG))
+                .show(ui, |ui| page.show(ui, &board.file, board.selected))
+                .inner;
+            if page.running() {
+                ui.ctx().request_repaint_after(Duration::from_millis(32));
+            } else if close {
+                hub.delivery = None;
+            }
+            return;
+        }
         let mut action = None;
         let busy = hub.busy();
         if !busy && self.panel.is_none() && hub.sources.is_none() && !hub.references {
@@ -598,18 +676,7 @@ impl Studio {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     if let Some(task) = &hub.run {
-                        let (index, read) = task.progress.lock().map(|x| *x).unwrap_or_default();
-                        ui.spinner();
-                        let label = if task.write { "Exporting" } else { "Validating" };
-                        ui.label(format!(
-                            "{label} workflow {}   ·   {} rows read   ·   {:.1}s",
-                            index + 1,
-                            num(read),
-                            task.started.elapsed().as_secs_f64()
-                        ));
-                        if tool(ui, "stop", "Cancel", false).clicked() {
-                            task.cancel.store(true, Ordering::Release);
-                        }
+                        task.monitor.footer(ui, task);
                     } else if let Some(message) = &hub.notice {
                         ui.add(Label::new(RichText::new(message).color(DANGER)).truncate()).on_hover_text(message);
                     } else if self.dirty {
@@ -626,6 +693,10 @@ impl Studio {
                 });
             });
         CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(24)).show(ui, |ui| {
+            if let Some(task) = &hub.run && let Some(b) = &hub.current {
+                task.monitor.show(ui, b, task.write);
+                return;
+            }
             if busy {
                 ui.disable();
             }
@@ -642,7 +713,8 @@ impl Studio {
                     caption(ui, if demo { "EXAMPLE PROJECT" } else { "MIGRATION PROJECT" });
                     ui.add(Label::new(RichText::new(&b.project.name).font(heading(23.))).truncate())
                         .on_hover_text(b.file.display().to_string());
-                    ui.colored_label(DIM, format!("{count} workflows     /     {steps} steps     /     {problems} invalid workflows"));
+                    let unit = if count==1{"workflow"}else{"workflows"};
+                    ui.colored_label(DIM, format!("{count} {unit}     /     {steps} steps     /     {problems} invalid workflows"));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!self.dirty && count > 0 && problems == 0, |ui| {
@@ -671,6 +743,7 @@ impl Studio {
             let height = ui.available_height() - 30.;
             let width = (ui.available_width() * 0.48).min(600.) - 30.;
             ui.spacing_mut().item_spacing.x = 14.;
+            let mut show_details=false;
             ui.horizontal_top(|ui| {
                 frame().corner_radius(10).show(ui, |ui| {
                     ui.vertical(|ui| {
@@ -698,14 +771,26 @@ impl Studio {
                             });
                         });
                         ui.add_space(5.);
-                        ui.add(
+                        if ui.add(
                             TextEdit::singleline(&mut b.query)
                                 .hint_text("Search workflows, steps or models")
                                 .desired_width(f32::INFINITY)
                                 .margin(8.),
-                        );
-                        ui.add_space(4.);
-                        if workflow_list(ui, b, height - 92.) {
+                        ).changed() { b.pager.reset(); }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.;
+                            let changed=table::select(ui,"state",&mut b.filter,&STATUSES,129.);
+                            if table::select(ui,"group",&mut b.group_by,&["No grouping","By status","By model"],128.) || changed {
+                                b.pager.reset();
+                            }
+                            if button(ui,"Reset",false).clicked() {
+                                b.query.clear(); b.filter=0; b.group_by=0; b.pager.reset();
+                            }
+                        });
+                        ui.add_space(2.);
+                        let (has_rows, open)=workflow_list(ui, b, height - 162.);
+                        show_details=has_rows;
+                        if open {
                             action = Some(Action::Edit(None));
                         }
                     })
@@ -714,7 +799,12 @@ impl Studio {
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width() - 2.);
                         ui.set_min_height(height);
-                        details(ui, b, height, &mut action);
+                        if show_details {
+                            details(ui, b, height, &mut action, self.dirty);
+                        } else {
+                            caption(ui,"WORKFLOW");
+                            ui.colored_label(DIM,"Select a workflow to inspect its steps.");
+                        }
                     })
                 });
             });
@@ -729,7 +819,7 @@ impl Studio {
                 hub.references = false;
                 if let Some((i, id)) = edit {
                     b.selected = i;
-                    b.query.clear();
+                    b.reveal_selected();
                     action = Some(Action::Map(id));
                 }
             }
@@ -747,28 +837,77 @@ impl Studio {
     }
 }
 
-fn workflow_list(ui: &mut Ui, b: &mut Board, height: f32) -> bool {
+fn workflow_indices(b: &Board) -> Vec<usize> {
     let query = b.query.trim().to_lowercase();
+    let mut rows: Vec<_> = b
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(i, w)| {
+            (b.filter == 0 || b.filter == w.status_id())
+                && (query.is_empty()
+                    || w.title.to_lowercase().contains(&query)
+                    || b.project.workflows[*i].to_lowercase().contains(&query)
+                    || w.steps.iter().any(|(_, kind, name)| {
+                        spec(kind).1.to_lowercase().contains(&query)
+                            || name.to_lowercase().contains(&query)
+                    }))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if b.group_by != 0 {
+        rows.sort_by_key(|&i| workflow_group(&b.rows[i], b.group_by));
+    }
+    rows
+}
+
+fn workflow_group(w: &Workflow, group_by: usize) -> &str {
+    match group_by {
+        1 => STATUSES[w.status_id()],
+        2 => w.model(),
+        _ => "",
+    }
+}
+
+fn workflow_list(ui: &mut Ui, b: &mut Board, height: f32) -> (bool, bool) {
+    let rows = workflow_indices(b);
+    let range = b.pager.range(ui, rows.len());
+    let visible = &rows[range.clone()];
+    if let Some(&first) = visible.first()
+        && !visible.contains(&b.selected)
+    {
+        b.selected = first;
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    if b.group_by != 0 {
+        for &i in &rows {
+            *counts
+                .entry(workflow_group(&b.rows[i], b.group_by))
+                .or_insert(0) += 1;
+        }
+    }
     let mut open = false;
-    let mut matches = 0;
     ScrollArea::vertical()
-        .id_salt("workflow-list")
+        .id_salt((
+            "workflow-list",
+            range.start,
+            range.end,
+            &b.query,
+            b.filter,
+            b.group_by,
+        ))
         .max_height(height)
         .show(ui, |ui| {
             let width = ui.available_width() - 10.;
-            for (i, w) in b.rows.iter().enumerate() {
-                let path = &b.project.workflows[i];
-                if !query.is_empty()
-                    && !w.title.to_lowercase().contains(&query)
-                    && !path.to_lowercase().contains(&query)
-                    && !w.steps.iter().any(|(_, kind, name)| {
-                        spec(kind).1.to_lowercase().contains(&query)
-                            || name.to_lowercase().contains(&query)
-                    })
-                {
-                    continue;
+            let mut last = "";
+            for &i in visible {
+                let w = &b.rows[i];
+                let key = workflow_group(w, b.group_by);
+                if key != last {
+                    table::group(ui, key, counts[key]);
+                    last = key;
                 }
-                matches += 1;
+                let path = &b.project.workflows[i];
                 let selected = b.selected == i;
                 let (r, res) = ui.allocate_exact_size(vec2(width, 68.), Sense::click());
                 if !ui.is_rect_visible(r) {
@@ -788,8 +927,8 @@ fn workflow_list(ui: &mut Ui, b: &mut Board, height: f32) -> bool {
                 }
                 let (status, tint) = if w.problem.is_none() && w.receipt.is_err() {
                     ("Check output".into(), GOLD)
-                } else if let Some((label, rows)) = &w.result {
-                    (format!("{} · {}", label, num(*rows)), SUCCESS)
+                } else if let Some((label, stats)) = &w.result {
+                    (format!("{} · {}", label, num(stats.written)), SUCCESS)
                 } else if w.problem.is_some() {
                     ("Review".into(), GOLD)
                 } else {
@@ -837,7 +976,7 @@ fn workflow_list(ui: &mut Ui, b: &mut Board, height: f32) -> bool {
                 res.on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text(path);
             }
-            if matches == 0 {
+            if rows.is_empty() {
                 ui.add_space(16.);
                 ui.colored_label(
                     DIM,
@@ -849,18 +988,29 @@ fn workflow_list(ui: &mut Ui, b: &mut Board, height: f32) -> bool {
                 );
             }
         });
-    open
+    (!visible.is_empty(), open)
 }
 
-fn details(ui: &mut Ui, b: &Board, height: f32, action: &mut Option<Action>) {
+fn details(ui: &mut Ui, b: &Board, height: f32, action: &mut Option<Action>, dirty: bool) {
     let Some(row) = b.rows.get(b.selected) else {
         return;
     };
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
         caption(ui, "WORKFLOW");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if tool(ui, "grid", "Open canvas", true).clicked() {
                 *action = Some(Action::Edit(None));
+            }
+            if ui
+                .add_enabled_ui(!dirty && row.problem.is_none(), |ui| {
+                    tool(ui, "output", "ERP delivery", false)
+                })
+                .inner
+                .on_hover_text("Review the saved workflow and its delivery checkpoints")
+                .clicked()
+            {
+                *action = Some(Action::Delivery);
             }
             if tool(ui, "trash", "", false)
                 .on_hover_text("Remove from project")
@@ -937,7 +1087,22 @@ fn details(ui: &mut Ui, b: &Board, height: f32, action: &mut Option<Action>) {
                     heading(13.),
                     TEXT,
                 );
-                p.with_clip_rect(rect.shrink2(vec2(35., 0.))).text(
+                let mut clip = rect.shrink2(vec2(35., 0.));
+                if let Some(count) = row
+                    .result
+                    .as_ref()
+                    .and_then(|(_, stats)| stats.per_node.get(id))
+                {
+                    let label = p.text(
+                        pos2(clip.right(), rect.top() + 28.),
+                        Align2::RIGHT_TOP,
+                        format!("{} rows", num(*count)),
+                        FontId::monospace(12.),
+                        SUCCESS,
+                    );
+                    clip.set_right(label.left() - 8.);
+                }
+                p.with_clip_rect(clip).text(
                     rect.min + vec2(52., 28.),
                     Align2::LEFT_TOP,
                     name,
@@ -988,6 +1153,26 @@ mod tests {
         };
         assert!(hub.start(false, false).is_err());
         assert!(hub.run.is_none());
+    }
+
+    #[test]
+    fn workflow_filters_keep_manifest_indices_and_reveal_across_groups() {
+        let mut studio = Studio::new();
+        let b = studio.projects.current.as_mut().unwrap();
+        let original = b.project.clone();
+        b.rows[1].problem = Some("Test".to_owned());
+        b.group_by = 1;
+        b.filter = 4;
+        assert_eq!(workflow_indices(b), vec![1]);
+        b.query = "NO_MATCH".into();
+        assert!(workflow_indices(b).is_empty());
+        b.selected = 1;
+        b.reveal_selected();
+        b.group_by = 2;
+        let mut rows = workflow_indices(b);
+        rows.sort_unstable();
+        assert_eq!(rows, (0..b.rows.len()).collect::<Vec<_>>());
+        assert_eq!(b.project, original);
     }
 
     #[test]
@@ -1134,6 +1319,7 @@ mod tests {
                 "Resume",
                 "Add existing",
                 "Open canvas",
+                "ERP delivery",
                 "North contacts",
                 "03    Module mapping",
                 "04    CSV output",
@@ -1142,6 +1328,23 @@ mod tests {
                 assert!(
                     screen.contains_rect(rect) && clip.expand(1.).contains_rect(rect),
                     "{label} at {size:?} {rect:?} {clip:?}"
+                );
+            }
+            for (from, to) in [("ERP delivery", "Project"), ("Project", "Open canvas")] {
+                let pos = render(vec![])[from].0.center();
+                render(vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    render(vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }]);
+                }
+                let frame = render(vec![]);
+                assert!(
+                    frame.contains_key(to),
+                    "Click on {from} must reach {to} at {size:?}"
                 );
             }
             let pos = labels["03    Module mapping"].0.center();

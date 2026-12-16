@@ -1,0 +1,881 @@
+use super::*;
+use crate::activity::shine;
+
+const DELIVERY: [(&str, &str); 6] = [
+    ("database", "Extract"),
+    ("map", "Map fields"),
+    ("filter", "Rules"),
+    ("shield", "Local QA"),
+    ("cloud", "Apply"),
+    ("check-circle", "Reconcile"),
+];
+const OPENING: [(&str, &str); 4] = [
+    ("database", "Ledger"),
+    ("layers", "Stock"),
+    ("table", "Orders"),
+    ("output", "Publish files"),
+];
+const REVIEW: [(&str, &str); 4] = [
+    ("archive", "Source evidence"),
+    ("filter", "Business rules"),
+    ("map", "Replay mapping"),
+    ("check-circle", "Compare output"),
+];
+
+fn review_summary(ui: &mut Ui, m: &Meter) {
+    let totals = m.totals();
+    ui.columns(4, |columns| {
+        for (column, (name, value, tint)) in columns.iter_mut().zip([
+            ("MATCHED", totals.matched, SUCCESS),
+            (
+                "STOPPED",
+                totals.stopped,
+                if totals.stopped > 0 { GOLD } else { DIM },
+            ),
+            ("SELECTED ROWS", totals.accepted, MINT),
+            ("FILTERED ROWS", totals.held, TEXT),
+        ]) {
+            frame().corner_radius(8).show(column, |ui| {
+                ui.set_width(ui.available_width());
+                caption(ui, name);
+                ui.add_space(4.);
+                ui.label(RichText::new(num(value)).font(heading(23.)).color(tint));
+            });
+        }
+    });
+}
+
+fn track(ui: &mut Ui, m: &Meter, archive: bool) {
+    if m.scope > 1 && m.elapsed.is_some() {
+        review_summary(ui, m);
+        return;
+    }
+    let labels = if m.opening {
+        &OPENING[..]
+    } else if archive {
+        &REVIEW[..]
+    } else {
+        &DELIVERY[..]
+    };
+    let gap = 16.;
+    let width = ((ui.available_width() + gap) / labels.len() as f32 - gap).max(130.);
+    let (area, _) = ui.allocate_exact_size(
+        vec2((width + gap) * labels.len() as f32 - gap, 114.),
+        Sense::hover(),
+    );
+    let p = ui.painter();
+    for (i, &(icon, name)) in labels.iter().enumerate() {
+        let point = area.min + vec2(i as f32 * (width + gap), 0.);
+        let rect = Rect::from_min_size(point, vec2(width, 114.));
+        let x = &m.metrics[i];
+        let running = m.active == Some(i);
+        let elapsed = x.elapsed.or_else(|| x.since.map(|s| s.elapsed()));
+        let tint = if x.failed {
+            DANGER
+        } else if running {
+            MINT
+        } else if x.elapsed.is_some() {
+            SUCCESS
+        } else {
+            DIM
+        };
+        if i > 0 {
+            let end = rect.left_center();
+            p.line_segment([end - vec2(gap, 0.), end], Stroke::new(1.5, LINE));
+            if running {
+                shine(
+                    p,
+                    end - vec2(gap, 0.),
+                    end,
+                    tint,
+                    (ui.input(|i| i.time) as f32 * 1.65).fract(),
+                );
+            }
+        }
+        p.rect_filled(
+            rect,
+            8,
+            if running {
+                PANEL.lerp_to_gamma(MINT, 0.08)
+            } else {
+                PANEL
+            },
+        );
+        p.rect_stroke(
+            rect,
+            8,
+            Stroke::new(1., if running || x.failed { tint } else { LINE }),
+            StrokeKind::Inside,
+        );
+        glyph(ui, point + vec2(19., 21.), 15., icon, tint);
+        p.text(
+            point + vec2(34., 21.),
+            Align2::LEFT_CENTER,
+            name,
+            heading(13.),
+            tint,
+        );
+        let value = if archive && !m.opening && i == 0 && elapsed.is_some() {
+            if x.failed {
+                "Stopped"
+            } else if running {
+                "Checking"
+            } else {
+                "Verified"
+            }
+            .to_string()
+        } else if elapsed.is_none() {
+            "—".to_string()
+        } else {
+            num(x.count)
+        };
+        p.text(
+            point + vec2(13., 52.),
+            Align2::LEFT_CENTER,
+            &value,
+            heading(if value.len() > 9 { 16. } else { 23. }),
+            TEXT,
+        );
+        let caption = match elapsed {
+            None if archive && !m.opening && i == 1 && m.metrics[2].since.is_some() => {
+                "Not applicable".into()
+            }
+            None => "Waiting".into(),
+            Some(d) if d.is_zero() => "Saved receipt".to_string(),
+            Some(d) => {
+                let state = if x.failed {
+                    "Stopped"
+                } else if running {
+                    "Running"
+                } else {
+                    "Done"
+                };
+                if d.as_secs_f32() < 1. {
+                    format!("{state}   ·   {} ms", d.as_millis().max(1))
+                } else {
+                    format!("{state}   ·   {:.1} s", d.as_secs_f32())
+                }
+            }
+        };
+        p.text(
+            point + vec2(13., 80.),
+            Align2::LEFT_CENTER,
+            caption,
+            FontId::proportional(11.5),
+            tint,
+        );
+        let start = point + vec2(13., 99.);
+        let end = start + vec2(width - 26., 0.);
+        p.line_segment([start, end], Stroke::new(2., LINE));
+        if let Some(d) = elapsed {
+            let f = if x.elapsed.is_some() && !x.failed {
+                1.
+            } else if x.total > 0 {
+                (x.count as f32 / x.total as f32).min(1.)
+            } else {
+                0.
+            };
+            if f > 0. {
+                p.line_segment([start, start.lerp(end, f)], Stroke::new(2., tint));
+            }
+            if running {
+                shine(p, start, end, tint, (d.as_secs_f32() * 0.9).fract());
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReportList {
+    query: String,
+    filter: usize,
+    group_by: usize,
+    pager: table::Pager,
+}
+impl ReportList {
+    fn group(&self, item: &Report) -> &'static str {
+        match self.group_by {
+            1 => {
+                if item.reason.is_some() {
+                    "Stopped"
+                } else {
+                    "Matched"
+                }
+            }
+            2 => item.reason.unwrap_or("Matched"),
+            _ => "",
+        }
+    }
+    fn visible<'a>(&self, titles: &[String], items: &'a [Report]) -> Vec<&'a Report> {
+        let query = self.query.trim().to_lowercase();
+        let mut ordered: Vec<_> = items
+            .iter()
+            .filter(|item| {
+                let include = match self.filter {
+                    1 => item.reason.is_none(),
+                    2 => item.reason.is_some(),
+                    3 => item.held > 0,
+                    _ => true,
+                };
+                include
+                    && (query.is_empty()
+                        || titles[item.index].to_lowercase().contains(&query)
+                        || format!("{:02}", item.index + 1) == query
+                        || item
+                            .reason
+                            .unwrap_or("Matched")
+                            .to_lowercase()
+                            .contains(&query))
+            })
+            .collect();
+        ordered.sort_by_key(|s| (s.reason.is_none(), self.group(s)));
+        ordered
+    }
+}
+
+fn reports(ui: &mut Ui, setup: &Setup, m: &Meter, list: &mut ReportList) {
+    let totals = m.totals();
+    frame().corner_radius(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            caption(ui, "WORKFLOW CHECKS");
+            ui.label(format!("{} / {}", m.reports.len(), m.scope));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(elapsed) = m.elapsed {
+                    ui.colored_label(
+                        DIM,
+                        format!(
+                            "{} rows read    ·    {:.2} s",
+                            num(totals.accepted + totals.held),
+                            elapsed.as_secs_f64()
+                        ),
+                    )
+                } else {
+                    ui.colored_label(
+                        DIM,
+                        format!(
+                            "{} stopped    ·    {} selected    ·    {} filtered",
+                            totals.stopped,
+                            num(totals.accepted),
+                            num(totals.held)
+                        ),
+                    )
+                }
+            });
+        });
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let search = ui
+                .add(
+                    TextEdit::singleline(&mut list.query)
+                        .margin(6.)
+                        .hint_text("Find workflow or result")
+                        .desired_width((ui.available_width() - 410.).max(150.)),
+                )
+                .changed();
+            let filter = table::select(
+                ui,
+                "outcome",
+                &mut list.filter,
+                &["All results", "Matched", "Stopped", "With filtered rows"],
+                155.,
+            );
+            let group = table::select(
+                ui,
+                "group",
+                &mut list.group_by,
+                &["No grouping", "By result", "By reason"],
+                130.,
+            );
+            if group || filter || search {
+                list.pager.reset();
+            }
+            if button(ui, "Reset", false).clicked() {
+                *list = ReportList::default();
+            }
+        });
+        let ordered = list.visible(&setup.titles, &m.reports);
+        if list.filter != 0 || !list.query.trim().is_empty() {
+            ui.colored_label(
+                MINT,
+                format!(
+                    "{} matching workflows    ·    {} selected    ·    {} filtered",
+                    ordered.len(),
+                    num(ordered.iter().map(|s| s.accepted).sum()),
+                    num(ordered.iter().map(|s| s.held).sum())
+                ),
+            );
+        }
+        let range = list.pager.range(ui, ordered.len());
+        let mut counts = std::collections::BTreeMap::new();
+        if list.group_by != 0 {
+            for item in &ordered {
+                *counts.entry(list.group(item)).or_insert(0) += 1;
+            }
+        }
+        let w = ui.available_width() - 12.;
+        let result = (w * 0.22).max(176.);
+        let number = (w * 0.12).max(86.);
+        let name = w - result - number * 2.;
+        let mut last = "";
+        let mut draw = |ui: &mut Ui, row: usize, entry: Option<&Report>| {
+            if let Some(item) = entry {
+                let group = list.group(item);
+                if group != last {
+                    table::group(ui, group, counts[group]);
+                    last = group;
+                }
+            }
+            let (rect, response) = ui.allocate_exact_size(vec2(w, 27.), Sense::hover());
+            if !ui.is_rect_visible(rect) {
+                return;
+            }
+            let p = ui.painter();
+            if response.hovered() || row % 2 == 1 {
+                p.rect_filled(rect, 4, if response.hovered() { LINE } else { BG });
+            }
+            let text = |x: f32, align: Align2, label: &str, tint: Color32| {
+                p.text(
+                    rect.left_center() + vec2(x, 0.),
+                    align,
+                    label,
+                    if row == 0 {
+                        heading(10.5)
+                    } else {
+                        FontId::proportional(13.)
+                    },
+                    tint,
+                );
+            };
+            let left = Align2::LEFT_CENTER;
+            let right = Align2::RIGHT_CENTER;
+            let col1 = name + number - 20.;
+            let col2 = col1 + number;
+            if let Some(item) = entry {
+                let title = &setup.titles[item.index];
+                let badge = if item.reason.is_some() { GOLD } else { SUCCESS };
+                text(8., left, &format!("{:02}", item.index + 1), DIM);
+                let cell =
+                    Rect::from_min_size(rect.min + vec2(42., 0.), vec2(name - 44., rect.height()));
+                p.with_clip_rect(cell.intersect(ui.clip_rect())).text(
+                    cell.left_center(),
+                    left,
+                    title,
+                    FontId::proportional(13.),
+                    TEXT,
+                );
+                text(col1, right, &num(item.accepted), TEXT);
+                text(col2, right, &num(item.held), DIM);
+                text(
+                    w - result + 8.,
+                    left,
+                    item.reason.unwrap_or("Matched"),
+                    badge,
+                );
+                response.on_hover_text(title);
+            } else {
+                text(8., left, "SAVED WORKFLOW", DIM);
+                text(col1, right, "SELECTED", DIM);
+                text(col2, right, "FILTERED", DIM);
+                text(w - result + 8., left, "RESULT", DIM);
+            }
+        };
+        draw(ui, 0, None);
+        if ordered.is_empty() {
+            ui.colored_label(DIM, "No workflow checks match these filters.");
+        }
+        ScrollArea::vertical()
+            .id_salt((
+                "results",
+                range.start,
+                list.filter,
+                list.group_by,
+                &list.query,
+            ))
+            .max_height((ui.ctx().content_rect().height() - 528.).max(144.))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (row, &item) in ordered[range].iter().enumerate() {
+                    draw(ui, row + 1, Some(item));
+                }
+            });
+    });
+}
+
+fn target(ui: &mut Ui, label: &str, endpoint: &erp_migration_connectors::delivery::Endpoint) {
+    caption(ui, label);
+    ui.label(format!(
+        "{}    ·    {}    ·    Company {}",
+        endpoint.url, endpoint.database, endpoint.company
+    ));
+}
+impl Delivery {
+    fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
+        if self.running() {
+            let stop = &self.task.as_ref().unwrap().stop;
+            if stop.load(Ordering::Relaxed) {
+                ui.colored_label(GOLD, "Stopping at a safe boundary…");
+            } else if tool(ui, "stop", "Stop", false).clicked() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if archive {
+            if self.setup.as_ref().unwrap().verifier {
+                if tool(
+                    ui,
+                    "play",
+                    &format!("Check workflow {:02}", index + 1),
+                    true,
+                )
+                .clicked()
+                {
+                    self.start(Action::Review(false));
+                }
+                if tool(ui, "layers", "Check all", false).clicked() {
+                    self.start(Action::Review(true));
+                }
+                if tool(ui, "shield", "Migration status", false)
+                    .on_hover_text(
+                        "Read the saved migration checkpoint without opening an ERP connection.",
+                    )
+                    .clicked()
+                {
+                    let file = file.to_owned();
+                    self.spawn(None, move |_, _| {
+                        let verifier =
+                            reviewer::Reviewer::load(&file).ok_or("No registered verifier.")?;
+                        Ok((verifier.status()?, None))
+                    });
+                }
+            } else {
+                ui.colored_label(GOLD, "No offline verifier registered for this project.");
+            }
+        } else {
+            if tool(ui, "folder", "Choose profile", self.recipe.is_none()).clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Operator profile", &["json"])
+                    .pick_file()
+            {
+                self.reset();
+                match Recipe::load(&path, file, index) {
+                    Ok(recipe) => self.recipe = Some(Arc::new(recipe)),
+                    Err(e) => self.notice = Some(Err(e)),
+                }
+            }
+            if self.recipe.is_some()
+                && tool(ui, "play", "Prepare packet", self.packet.is_none()).clicked()
+            {
+                self.start(Action::Prepare);
+            }
+            if self.packet.is_some() {
+                let has_target = self
+                    .recipe
+                    .as_ref()
+                    .is_some_and(|r| r.delivery.target.is_some());
+                if tool(ui, "shield", "Run QA", !self.verified).clicked() {
+                    self.confirm = Some(Mode::Qa);
+                    self.challenge.clear();
+                }
+                if ui
+                    .add_enabled_ui(self.verified && has_target, |ui| {
+                        tool(ui, "cloud", "Apply to ERP", false)
+                    })
+                    .inner
+                    .on_disabled_hover_text(
+                        "A destination and a verified QA receipt for this packet are required.",
+                    )
+                    .clicked()
+                {
+                    self.confirm = Some(Mode::Apply);
+                    self.challenge.clear();
+                }
+                if tool(ui, "check-circle", "Reconcile", false)
+                    .on_hover_text("Read back the destination, or local QA for a QA-only profile.")
+                    .clicked()
+                {
+                    self.start(Action::Deliver(Mode::Reconcile));
+                }
+            }
+        }
+    }
+
+    fn gate(&mut self, ui: &mut Ui) {
+        let (Some(recipe), Some(packet), Some(mode)) = (&self.recipe, &self.packet, self.confirm)
+        else {
+            return;
+        };
+        let qa = mode == Mode::Qa;
+        let target = if qa {
+            &recipe.delivery.qa
+        } else {
+            let Some(t) = &recipe.delivery.target else {
+                return;
+            };
+            t
+        };
+        let db = target.database.clone();
+        let mut run = false;
+        frame().stroke(Stroke::new(1.,GOLD)).corner_radius(8).show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            ui.colored_label(GOLD,if qa{"Confirm local QA writes"}else{"Confirm destination writes"});
+            ui.label(format!("{} rows   ·   {}   ·   {}   ·   Company {}   ·   {}",num(packet.rows),recipe.delivery.model,target.url,target.company,db));
+            ui.label("Only missing records can be created. Existing values must match. Each confirmed batch is durable.");
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Type the database name to confirm");
+                ui.add(TextEdit::singleline(&mut self.challenge).hint_text("Database"));
+                run=ui.add_enabled_ui(self.challenge==db,|ui|tool(ui,"check","Confirm write",true)).inner.clicked();
+                if button(ui,"Cancel",false).clicked(){self.confirm=None;self.challenge.clear();}
+            });
+        });
+        if run {
+            self.start(Action::Deliver(mode));
+        }
+    }
+
+    pub(in crate::projects) fn show(&mut self, ui: &mut Ui, file: &Path, index: usize) -> bool {
+        self.poll();
+        let mut close = false;
+        let busy = self.running();
+        egui::Frame::NONE
+            .fill(PANEL)
+            .inner_margin(Margin::symmetric(21, 13))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    close = ui
+                        .add_enabled_ui(!busy, |ui| tool(ui, "arrow-left", "Project", false))
+                        .inner
+                        .clicked();
+                    ui.separator();
+                    ui.label(RichText::new("ERP delivery").font(heading(17.)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled_ui(!busy, |ui| {
+                                tool(ui, "database", "Inspect checkpoint", false)
+                            })
+                            .inner
+                            .clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("SQLite ledger", &["sqlite", "sqlite3", "db"])
+                                .pick_file()
+                        {
+                            self.inspect(path);
+                        }
+                        if ui
+                            .add_enabled_ui(!busy, |ui| tool(ui, "shield", "Check cutover", false))
+                            .inner
+                            .clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Resolved profile", &["json"])
+                                .pick_file()
+                        {
+                            self.reset();
+                            self.notice = Some(check_cutover(&path));
+                        }
+                        if ui.add_enabled_ui(!busy,|ui|tool(ui,"check-circle","Check report",false)).inner
+                            .on_hover_text("Check report expansion, monthly ledgers or analytic allocations offline.")
+                            .clicked() && let Some(path)=rfd::FileDialog::new().set_title("Check financial evidence").add_filter("Saved report check",&["json"]).pick_file()
+                        {
+                            self.reset();
+                            self.spawn(None,move |_,stop|{
+                                let data=read_report(&path)?;
+                                if stop.load(Ordering::Relaxed){return Err("Check stopped.".into());}
+                                let summary=erp_migration_connectors::report::check(&data)?;
+                                Ok((summary,None))
+                            });
+                        }
+                        if ui.add_enabled_ui(!busy,|ui|tool(ui,"layers","Opening files",false)).inner
+                            .on_hover_text("Prepare local opening CSVs from a reviewed JSON profile. No ERP requests.")
+                            .clicked() && let Some(path)=rfd::FileDialog::new().set_title("Prepare local CSVs from an opening profile").add_filter("Opening profile",&["json"]).pick_file(){
+                            self.reset();
+                            self.spawn(None,move |meter,stop|{
+                                lock(meter).opening=true;
+                                let data=read_config(&path)?;
+                                erp_migration_connectors::cutover::validate(&data)?;
+                                let result=erp_migration_connectors::opening::prepare_opening(&data,path.parent().ok_or("Invalid profile location")?,None,stop,|kind,n|{
+                                    let slot=match kind{"ledger"=>0,"stock"=>1,"orders"=>2,_=>3};
+                                    lock(meter).tick(slot,n,0);
+                                })?;
+                                let count=result["tables"].as_object().ok_or("Missing opening files")?.len();
+                                let output=result["directory"].as_str().ok_or("Missing output directory")?;
+                                Ok((format!("{count} local opening files verified   ·   {output}"),None))
+                            });
+                        }
+                    });
+                });
+            });
+        if self.setup.is_none() {
+            match Setup::read(file, index) {
+                Ok(s) => self.setup = Some(s),
+                Err(e) => {
+                    ui.colored_label(DANGER, e);
+                    return close;
+                }
+            }
+        }
+        let setup = self.setup.as_ref().unwrap();
+        let archive = setup.archive;
+        // Do not hold the progress lock while painting or opening file dialogs.
+        let snapshot = lock(&self.meter).clone();
+        let title = if snapshot.opening {
+            "Opening balances".to_owned()
+        } else if snapshot.scope > 1 && snapshot.elapsed.is_some() {
+            format!("Project review    ·    {} workflows", snapshot.scope)
+        } else {
+            let display = if snapshot.scope > 0 {
+                snapshot.current
+            } else {
+                index
+            };
+            format!("{:02}     {}", display + 1, setup.titles[display])
+        };
+        ScrollArea::both().id_salt("delivery-body").auto_shrink([false,false]).show(ui,|ui|{
+            egui::Frame::NONE.inner_margin(Margin::symmetric(24,20)).show(ui,|ui|{
+                ui.set_min_width(if archive{650.}else{870.});
+                ui.set_width(ui.available_width().max(ui.min_size().x));
+                caption(ui,if archive{"OFFLINE REVIEW    /    SAVED EVIDENCE"}else{"DELIVERY    /    SAVED WORKFLOW"});
+                ui.add(Label::new(RichText::new(title).font(heading(24.))).truncate());
+                ui.add_space(9.);
+                ui.horizontal_wrapped(|ui|self.controls(ui,archive,file,index));
+                ui.add_space(15.);
+                {
+                    let m=&snapshot;
+                    let reviewing=archive && m.scope>0;
+                    track(ui,m,archive);
+                    ui.add_space(6.);
+                    if busy && let Some(start)=m.started{
+                        if reviewing{
+                            ui.colored_label(MINT,format!("Checking workflow {:02}    ·    {} of {} complete    ·    {:.1} s",m.current+1,m.reports.len(),m.scope,start.elapsed().as_secs_f32()));
+                        }else if let Some(i)=m.active{
+                            let x=m.metrics[i];
+                            let rate=x.count as f64 / x.since.map(|v|v.elapsed().as_secs_f64()).unwrap_or_default().max(0.001);
+                            ui.colored_label(MINT,format!("{} rows    ·    {} rows/s    ·    {:.1} s",num(x.count),num(rate as u64),start.elapsed().as_secs_f32()));
+                        }else{ui.horizontal(|ui|{ui.spinner();ui.colored_label(MINT,"Checking inputs…");});}
+                    }
+                    if let Some(text)=&self.notice{
+                        let warning=m.reports.iter().any(|r|r.reason.is_some());
+                        match text{
+                            Ok(text)=>{ui.colored_label(if warning{GOLD}else{SUCCESS},text);}
+                            Err(text)=>{ui.colored_label(DANGER,text);}
+                        }
+                    }
+                    ui.add_space(10.);
+                    if reviewing && !m.reports.is_empty(){reports(ui,self.setup.as_ref().unwrap(),m,&mut self.list);}
+                }
+                self.gate(ui);
+                ui.add_space(10.);
+                frame().corner_radius(8).show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    if snapshot.opening{
+                        caption(ui,"LOCAL FILES");
+                        ui.label("Review the prepared tables before import. No balances have been posted.");
+                    }else if archive{
+                        caption(ui,"REVIEW ONLY");
+                        ui.label("Replay the saved inputs and compare them with the original evidence. Stopped workflows stay on hold.");
+                        ui.colored_label(DIM,"These selections cannot be sent to QA or ERP. Use a new delivery project for current source data.");
+                    }else if let Some(recipe)=&self.recipe{
+                        caption(ui,"SOURCE    /    MAPPED ENTITY");
+                        ui.label(format!("{}    ·    Company {}    →    {}    ·    Batch size {}",recipe.source.as_ref().map_or("Local CSV",|s|s.entity.as_str()),recipe.source_company,recipe.delivery.model,recipe.delivery.batch_size));
+                        ui.add_space(6.);
+                        target(ui,"LOCAL QA",&recipe.delivery.qa);
+                        ui.add_space(6.);
+                        if let Some(t)=&recipe.delivery.target{target(ui,"ERP DESTINATION",t);}
+                        else{ui.colored_label(DIM,"QA only. Reconciliation reads the local candidate.");}
+                    }else{
+                        caption(ui,"CONNECT A SOURCE AND A QA DATABASE");
+                        ui.label("Choose a trusted operator profile for the saved workflow. Prepare a packet to check company scope, fields and external references.");
+                        ui.colored_label(DIM,"Preparation only reads the source. Writes require a separate confirmation for each database.");
+                    }
+                });
+            });
+        });
+        close
+    }
+}
+
+fn read_report(path: &Path) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let err = "Choose a regular report JSON file up to 64 MiB.";
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
+    {
+        return Err(err.into());
+    }
+    let file = fs::File::open(path).map_err(|_| err)?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| err)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(err.into());
+    }
+    erp_migration_connectors::report::parse(&bytes)
+}
+fn read_config(path: &Path) -> Result<serde_json::Value, String> {
+    let err = "Select a resolved cutover JSON file up to 4 MiB.";
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)
+    {
+        return Err(err.into());
+    }
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).map_err(|_| err)?).map_err(|_| err)?;
+    Ok(data)
+}
+fn check_cutover(path: &Path) -> Result<String, String> {
+    let data = read_config(path)?;
+    let count = data["entities"]
+        .as_object()
+        .filter(|s| !s.is_empty())
+        .ok_or("Select a cutover profile with at least one entity.")?
+        .len();
+    erp_migration_connectors::cutover::validate(&data)?;
+    Ok(format!(
+        "{count} cutover entities checked. No target actions executed."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn report_dialog_checks_both_financial_examples_from_disk() {
+        for name in ["periods", "analytic"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../examples/delivery/{name}.json"));
+            let data = read_report(&path).unwrap();
+            assert!(erp_migration_connectors::report::check(&data).is_ok());
+        }
+    }
+
+    #[test]
+    fn grouped_review_pages_repeat_total_and_keep_table_columns_visible() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let setup = Setup {
+            file: PathBuf::new(),
+            index: 0,
+            archive: true,
+            verifier: true,
+            titles: (1..=65).map(|i| format!("Example {i}")).collect(),
+        };
+        let m = Meter {
+            scope: 65,
+            reports: (0..65)
+                .map(|index| Report {
+                    index,
+                    accepted: 10,
+                    held: 2,
+                    reason: (index < 2).then_some("Paused"),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut list = ReportList {
+            group_by: 1,
+            ..Default::default()
+        };
+        let render = |list: &mut ReportList| {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(710., 780.));
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| reports(ui, &setup, &m, list),
+            );
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    let Shape::Text(t) = &s.shape else {
+                        return None;
+                    };
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    (screen.contains_rect(r) && s.clip_rect.expand(1.).contains_rect(r))
+                        .then(|| t.galley.text().to_owned())
+                })
+                .collect::<Vec<_>>();
+            output.drop_without_applying_deltas();
+            texts
+        };
+        render(&mut list);
+        list.pager.reveal(10);
+        let texts = render(&mut list);
+        for label in [
+            "11–20 of 65",
+            "63",
+            "Example 11",
+            "RESULT",
+            "SELECTED",
+            "FILTERED",
+            "Matched",
+        ] {
+            assert!(
+                texts.iter().any(|s| s == label),
+                "{label} missing in {texts:?}"
+            );
+        }
+        list.filter = 2;
+        let texts = render(&mut list);
+        assert!(texts.iter().any(|s| s == "1–2 of 2"));
+        assert!(texts.iter().any(|s| s == "Example 2"));
+        assert!(!texts.iter().any(|s| s == "Example 3"));
+        assert_eq!(m.reports.len(), 65);
+    }
+
+    #[test]
+    fn review_groups_keep_original_numbers_and_scope_filtered_totals() {
+        let titles = vec!["North".into(), "South".into(), "East".into()];
+        let rows = [
+            Report {
+                index: 1,
+                accepted: 7,
+                held: 1,
+                reason: None,
+            },
+            Report {
+                index: 2,
+                accepted: 3,
+                held: 0,
+                reason: Some("Stale"),
+            },
+            Report {
+                index: 0,
+                accepted: 0,
+                held: 4,
+                reason: Some("Paused"),
+            },
+        ];
+        let mut list = ReportList {
+            group_by: 2,
+            ..Default::default()
+        };
+        let visible = list.visible(&titles, &rows);
+        assert_eq!(
+            visible.iter().map(|r| r.index).collect::<Vec<_>>(),
+            [0, 2, 1]
+        );
+        list.filter = 3;
+        assert_eq!(
+            list.visible(&titles, &rows)
+                .iter()
+                .map(|r| r.held)
+                .sum::<u64>(),
+            5
+        );
+        list.filter = 2;
+        list.query = "STalE".into();
+        assert_eq!(list.visible(&titles, &rows)[0].index, 2);
+        list.query = "02".into();
+        assert!(list.visible(&titles, &rows).is_empty());
+        list.filter = 0;
+        assert_eq!(list.visible(&titles, &rows)[0].index, 1);
+        assert_eq!(rows[0].index, 1);
+    }
+}
