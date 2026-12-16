@@ -605,14 +605,13 @@ impl Delivery {
                             self.notice = Some(check_cutover(&path));
                         }
                         if ui.add_enabled_ui(!busy,|ui|tool(ui,"check-circle","Check report",false)).inner
-                            .on_hover_text("Check report expansion, monthly ledgers or analytic allocations offline.")
-                            .clicked() && let Some(path)=rfd::FileDialog::new().set_title("Check financial evidence").add_filter("Saved report check",&["json"]).pick_file()
+                            .on_hover_text("Check saved balances, ledgers, allocations, stock dates or quotation identities.")
+                            .clicked() && let Some(path)=rfd::FileDialog::new().set_title("Check saved evidence").add_filter("Saved report check",&["json"]).pick_file()
                         {
                             self.reset();
                             self.spawn(None,move |_,stop|{
-                                let data=read_report(&path)?;
+                                let summary=erp_migration_connectors::report::check_file(&path)?;
                                 if stop.load(Ordering::Relaxed){return Err("Check stopped.".into());}
-                                let summary=erp_migration_connectors::report::check(&data)?;
                                 Ok((summary,None))
                             });
                         }
@@ -759,26 +758,6 @@ impl Delivery {
     }
 }
 
-fn read_report(path: &Path) -> Result<serde_json::Value, String> {
-    use std::io::Read;
-    const LIMIT: u64 = 64 * 1024 * 1024;
-    let err = "Choose a regular report JSON file up to 64 MiB.";
-    if !path
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
-    {
-        return Err(err.into());
-    }
-    let file = fs::File::open(path).map_err(|_| err)?;
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| err)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(err.into());
-    }
-    erp_migration_connectors::report::parse(&bytes)
-}
 fn read_config(path: &Path) -> Result<serde_json::Value, String> {
     let err = "Select a resolved cutover JSON file up to 64 MiB.";
     if !path
@@ -810,8 +789,7 @@ mod tests {
         for name in ["periods", "analytic"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("../examples/delivery/{name}.json"));
-            let data = read_report(&path).unwrap();
-            assert!(erp_migration_connectors::report::check(&data).is_ok());
+            assert!(erp_migration_connectors::report::check_file(&path).is_ok());
         }
     }
 

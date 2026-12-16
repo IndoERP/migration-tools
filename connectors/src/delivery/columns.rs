@@ -12,7 +12,7 @@ const DRIFT: &str =
     "Target conflict. Review the record identity, company, draft status and mapped values";
 type References = BTreeMap<String, Value>;
 
-fn xid(cell: &str) -> bool {
+pub(crate) fn xid(cell: &str) -> bool {
     cell.split_once('.').is_some_and(|(module, name)| {
         identifier(module)
             && !name.is_empty()

@@ -7,6 +7,7 @@ mod tests;
 
 use crate::{Request, identifier, secret, service_url, target::Target};
 use checkpoint::{Distinct, Journal, Snapshot, digest};
+pub(crate) use columns::xid as external_id;
 use columns::{Columns, Schema};
 use csv::StringRecord;
 use serde::{Deserialize, Serialize};

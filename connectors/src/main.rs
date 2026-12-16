@@ -12,11 +12,20 @@ struct Item {
 fn run(out: &mut impl Write) -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let mut req = match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some("--check-report") => {
+            let file = args.next().ok_or("Choose one saved report.")?;
+            if args.next().is_some() {
+                return Err("Report checks only accept a local file.".into());
+            }
+            let summary = erp_migration_connectors::report::check_file(Path::new(&file))?;
+            return writeln!(out, "{}", serde_json::json!({"summary":summary}))
+                .map_err(|_| "Cannot deliver report summary".into());
+        }
         Some("--stdio") => Request::parse(io::stdin().lock())?,
         Some("--request") => read_request(Path::new(&args.next().ok_or("Choose a request file")?))?,
         _ => {
             return Err(
-                "Usage: erp-migration-connect (--stdio | --request FILE) [--allow-write]".into(),
+                "Usage: erp-migration-connect (--stdio | --request FILE) [--allow-write] or --check-report FILE".into(),
             );
         }
     };

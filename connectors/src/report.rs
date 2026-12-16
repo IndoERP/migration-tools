@@ -1,8 +1,11 @@
 //! Offline checks on saved financial reports, ledger periods and analytic
 //! projections. Return counts without record identities or amounts.
 mod analytic;
+mod balances;
 mod input;
 mod periods;
+mod quote_identity;
+mod stock_dates;
 pub use input::parse;
 use serde::Deserialize;
 use serde_json::Value;
@@ -347,6 +350,41 @@ fn partner_details(expanded: &Value, partner: &Value) -> Checked<(usize, usize, 
     Ok((count, seen.len(), requests))
 }
 
+fn read_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::{fs, io::Read};
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let err = "Choose a regular report JSON file up to 64 MiB.";
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
+    {
+        return Err(err.into());
+    }
+    let file = fs::File::open(path).map_err(|_| err)?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| err)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(err.into());
+    }
+    Ok(bytes)
+}
+
+/// Open a saved report or a hash-bound chart comparison and its sibling.
+pub fn check_file(path: &std::path::Path) -> Result<String, String> {
+    let bytes = read_bytes(path)?;
+    let data = parse(&bytes)?;
+    if path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .is_some_and(|name| name.starts_with("balance-gate-"))
+    {
+        return balances::check(path, &bytes, &data);
+    }
+    check(&data)
+}
+
 /// Input contains request, summary and expanded responses. Optional partner
 /// settings include zero-based debit/credit/balance column positions and
 /// captured pages keyed by parent and offset. Page offsets exclude openings.
@@ -355,6 +393,8 @@ pub fn check(data: &Value) -> Result<String, String> {
         return match kind.as_str() {
             Some("ledger_periods") => periods::check(data),
             Some("analytic_projection") => analytic::check(data),
+            Some("quote_identity") => quote_identity::check(data),
+            Some("stock_dates") => stock_dates::check(data),
             _ => Err("Unknown report check.".into()),
         };
     }
