@@ -85,10 +85,17 @@ struct Report {
     held: u64,
     reason: Option<&'static str>,
 }
+#[derive(Clone, Copy, Default)]
+struct SourceProgress {
+    pass: u8,
+    models: u32,
+    total: u32,
+    records: u64,
+}
 #[derive(Clone, Default)]
 struct Meter {
     checking: Option<(usize, usize)>,
-    source_check: bool,
+    source_check: Option<SourceProgress>,
     operator: Option<Operation>,
     opening: bool,
     metrics: [Metric; 6],

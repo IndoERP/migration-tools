@@ -579,8 +579,8 @@ impl Delivery {
                     let verifier = verifier.clone();
                     let file = file.to_owned();
                     self.spawn(None, move |meter, stop| {
-                        lock(meter).source_check = true;
-                        Ok((verifier.source_window(&file, stop)?, None))
+                        lock(meter).source_check = Some(SourceProgress::default());
+                        Ok((verifier.source_window(&file, meter, stop)?, None))
                     });
                 }
                 if self
@@ -831,13 +831,18 @@ impl Delivery {
                 {
                     let m=&snapshot;
                     let reviewing=archive && m.scope>0;
-                    if !m.source_check {track(ui,m,archive);}
+                    if m.source_check.is_none() {track(ui,m,archive);}
                     ui.add_space(6.);
                     if busy && let Some(start)=m.started{
-                        if m.source_check {
+                        if let Some(check) = m.source_check {
                             ui.horizontal(|ui|{
                                 ui.spinner();
-                                ui.colored_label(MINT,format!("Checking the live source for the entire project    ·    {:.1} s",start.elapsed().as_secs_f32()));
+                                let progress = if check.pass == 0 {
+                                    "Checking the live source for the entire project".to_owned()
+                                } else {
+                                    format!("Source pass {} of 2    ·    {} of {} models    ·    {} records",check.pass,check.models,check.total,num(check.records))
+                                };
+                                ui.colored_label(MINT,format!("{progress}    ·    {:.1} s",start.elapsed().as_secs_f32()));
                             });
                         } else if let Some((number,count))=m.checking{
                             ui.colored_label(MINT,format!("Checking file {number} of {count}    ·    {:.1} s",start.elapsed().as_secs_f32()));

@@ -116,7 +116,7 @@ fn service_summary(tickets: &[u8], hours: &[u8]) -> Result<String, String> {
 const SOURCE_INCOMPLETE: &str =
     "Source check incomplete. Check connectivity and access, then retry when the source is stable.";
 
-fn source_summary(bytes: &[u8]) -> Result<String, String> {
+fn source_stream(mut reader: impl BufRead, meter: &Live) -> Result<String, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Window {
@@ -128,9 +128,75 @@ fn source_summary(bytes: &[u8]) -> Result<String, String> {
         no_longer_visible: u64,
         baseline: bool,
     }
-    let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    let w: Window = serde_json::from_slice(line).map_err(|_| SOURCE_INCOMPLETE)?;
-    if line.contains(&b'\n')
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum SourceLine {
+        Progress {
+            stage: String,
+            pass: u8,
+            models: u32,
+            total: u32,
+            records: u64,
+        },
+        Summary(Window),
+    }
+    let mut line = Vec::new();
+    let mut prev = SourceProgress::default();
+    let mut first_count = None;
+    let w = loop {
+        line.clear();
+        reader
+            .by_ref()
+            .take(4097)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| SOURCE_INCOMPLETE)?;
+        if line.is_empty() || line.len() > 4096 {
+            return Err(SOURCE_INCOMPLETE.into());
+        }
+        let event: SourceLine = serde_json::from_slice(&line).map_err(|_| SOURCE_INCOMPLETE)?;
+        match event {
+            SourceLine::Summary(w) => break w,
+            SourceLine::Progress {
+                stage,
+                pass,
+                models,
+                total,
+                records,
+            } => {
+                let next = if prev.models == prev.total {
+                    (prev.pass + 1, 1)
+                } else {
+                    (prev.pass, prev.models + 1)
+                };
+                if stage != "source"
+                    || pass > 2
+                    || (pass, models) != next
+                    || models > total
+                    || (prev.total > 0 && prev.total != total)
+                    || (prev.pass == pass && records < prev.records)
+                {
+                    return Err(SOURCE_INCOMPLETE.into());
+                }
+                if pass == 1 && models == total {
+                    first_count = Some(records);
+                }
+                prev = SourceProgress {
+                    pass,
+                    models,
+                    total,
+                    records,
+                };
+                lock(meter).source_check = Some(prev);
+            }
+        }
+    };
+    if !reader.fill_buf().map_err(|_| SOURCE_INCOMPLETE)?.is_empty()
+        || (prev.pass != 0
+            && (prev.pass != 2
+                || prev.models != prev.total
+                || u64::from(prev.total) != w.models
+                || first_count != Some(w.records)
+                || prev.records != w.records))
         || w.status != "verified"
         || w.models == 0
         || w.entered
@@ -293,6 +359,9 @@ impl Reviewer {
         let mut cmd = Command::new(&self.executable);
         cmd.env_clear();
         cmd.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+        if action == "source-window" {
+            cmd.env("STUDIO_SOURCE_PROGRESS", "1");
+        }
         if let Some(home) = std::env::home_dir() {
             cmd.env("HOME", home);
         }
@@ -323,7 +392,12 @@ impl Reviewer {
     pub(super) fn status(&self) -> Result<String, String> {
         pause_summary(&self.snapshot("status")?)
     }
-    pub(super) fn source_window(&self, file: &Path, stop: &AtomicBool) -> Result<String, String> {
+    pub(super) fn source_window(
+        &self,
+        file: &Path,
+        meter: &Live,
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
         if stop.load(Ordering::Relaxed) {
             return Err("Source check stopped.".into());
         }
@@ -331,13 +405,24 @@ impl Reviewer {
             return Err("Source check unavailable. Reopen the registered project.".into());
         }
         // Let the operator finish its local checkpoint before honoring a stop.
-        let bytes = self
-            .snapshot("source-window")
+        self.check().map_err(|_| SOURCE_INCOMPLETE)?;
+        let mut child = self
+            .command("source-window")?
+            .spawn()
             .map_err(|_| SOURCE_INCOMPLETE)?;
+        let mut reader = BufReader::new(child.stdout.take().expect("piped"));
+        let result = source_stream(&mut reader, meter);
+        if result.is_err() {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        }
+        drop(reader);
+        if !child.wait().map_err(|_| SOURCE_INCOMPLETE)?.success() {
+            return Err(SOURCE_INCOMPLETE.into());
+        }
         if stop.load(Ordering::Relaxed) {
             return Err("Source check stopped. The local baseline may have advanced.".into());
         }
-        source_summary(&bytes)
+        result
     }
     pub(super) fn service(&self) -> Result<String, String> {
         if !self.service_checks || Self::load(&self.project).as_ref() != Some(self) {
@@ -522,8 +607,14 @@ mod tests {
         assert!(!r.permits(0) && !r.can_apply(0) && r.target(0).is_none());
         let command = r.command("source-window").unwrap();
         assert!(command.get_args().eq(["source-window", "/demo"]));
+        let progress = |cmd: &Command| {
+            cmd.get_envs()
+                .any(|(k, v)| k == "STUDIO_SOURCE_PROGRESS" && v.is_some_and(|s| s == "1"))
+        };
+        assert!(progress(&command));
+        assert!(!progress(&r.command("status").unwrap()));
         assert_eq!(
-            r.source_window(&r.project, &AtomicBool::new(true))
+            r.source_window(&r.project, &Live::default(), &AtomicBool::new(true))
                 .unwrap_err(),
             "Source check stopped."
         );
@@ -533,16 +624,57 @@ mod tests {
     fn source_check_distinguishes_initial_baseline_and_newly_visible_rows() {
         let baseline = br#"{"status":"verified","models":3,"records":5,"entered":0,"changed":0,"no_longer_visible":0,"baseline":true}"#;
         assert!(
-            source_summary(baseline)
+            source_stream(&baseline[..], &Live::default())
                 .unwrap()
                 .contains("Initial baseline")
         );
         let delta = br#"{"status":"verified","models":3,"records":5,"entered":2,"changed":3,"no_longer_visible":7,"baseline":false}
 "#;
-        let summary = source_summary(delta).unwrap();
+        let summary = source_stream(&delta[..], &Live::default()).unwrap();
         assert!(summary.contains("2 newly visible"));
         assert!(summary.contains("3 changed"));
         assert!(summary.contains("7 no longer visible"));
+    }
+
+    #[test]
+    fn source_check_tracks_two_sequential_passes_and_requires_matching_totals() {
+        let events = [
+            r#"{"stage":"source","pass":1,"models":1,"total":2,"records":3}"#,
+            r#"{"stage":"source","pass":1,"models":2,"total":2,"records":5}"#,
+            r#"{"stage":"source","pass":2,"models":1,"total":2,"records":3}"#,
+            r#"{"stage":"source","pass":2,"models":2,"total":2,"records":5}"#,
+            r#"{"status":"verified","models":2,"records":5,"entered":0,"changed":1,"no_longer_visible":0,"baseline":false}"#,
+        ];
+        let meter = Live::default();
+        let valid = events.join("\n");
+        assert!(
+            source_stream(valid.as_bytes(), &meter)
+                .unwrap()
+                .contains("1 changed")
+        );
+        let p = lock(&meter).source_check.unwrap();
+        assert_eq!((p.pass, p.models, p.total, p.records), (2, 2, 2, 5));
+        for invalid in [
+            events[1..].join("\n"),
+            events[..4].join("\n"),
+            [events[0], events[4]].join("\n"),
+            format!("{}\n{valid}", events[0]),
+            valid.replacen("source", "other", 1),
+            valid.replacen("\"total\":2", "\"total\":1", 1),
+            valid.replacen("\"records\":3", "\"records\":6", 1),
+            valid.replacen("\"records\":5", "\"records\":4", 1),
+            valid.replace(
+                "\"status\":\"verified\",\"models\":2",
+                "\"status\":\"verified\",\"models\":3",
+            ),
+            valid.replace("\"entered\":0", "\"entered\":0,\"extra\":0"),
+            format!("{}{valid}", " ".repeat(4096)),
+        ] {
+            assert_eq!(
+                source_stream(invalid.as_bytes(), &Live::default()).unwrap_err(),
+                SOURCE_INCOMPLETE
+            );
+        }
     }
 
     #[test]
@@ -559,7 +691,7 @@ mod tests {
             format!("{line}\n{line}"),
         ] {
             assert_eq!(
-                source_summary(invalid.as_bytes()).unwrap_err(),
+                source_stream(invalid.as_bytes(), &Live::default()).unwrap_err(),
                 SOURCE_INCOMPLETE
             );
         }
