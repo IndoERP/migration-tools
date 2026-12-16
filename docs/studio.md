@@ -28,6 +28,8 @@ Open a specific project with `erp-migration-studio --project /absolute/path/to/e
 
 Use **Sources** to [extract a new private snapshot](native-connectors.md) and add an editable workflow. **Mappings** indexes the saved field rules. Search for a model or workflow, then choose **Edit** on a field to open the corresponding module mapper. Save changes before reopening the catalog.
 
+To continue with fresh data, select the saved workflow on the project board, then open **Sources**. Extract a snapshot or choose **Use local CSV** for a comma-separated file beside the manifest. Choose **Copy selected steps** to reuse the filters, lookups, mappings and layout. The original input must still be available. The names and order of the new columns must match. The copy uses a new workflow file and a new review output. It refers to the same lookup files, including those in subfolders. Review company scope and any holds on the original before validating. Notes and receipts stay with the original. Use **Add as workflow** for a fresh workflow without the previous rules.
+
 An optional sibling `example.studio.catalog.json` provides local notes and historical references. Use version 1, a `notes` object keyed by relative workflow path and an `entries` array. Each entry supplies strings for `scope`, `source`, `target` and `mapping`, with an optional unsigned `rows` count. Keep the file below 4 MiB and 20,000 references. Counts can overlap across snapshots. Keep environment-specific identifiers and secrets out of the catalog. Studio never executes entries and the MCP server does not load them. Workflow validation checks local data and graph structure. Inspect operator notes separately for business holds and outstanding QA.
 
 ## Connect an agent

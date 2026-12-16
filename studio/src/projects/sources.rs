@@ -9,7 +9,7 @@ pub(super) struct Sources {
     companies: Option<Vec<i64>>,
     error: Option<String>,
     task: Option<Extract>,
-    ready: Option<(PathBuf, u64)>,
+    ready: Option<(PathBuf, Option<u64>)>,
 }
 
 struct Extract {
@@ -56,15 +56,75 @@ fn snapshot_job(file: &Path) -> Result<Job, String> {
     Ok(job)
 }
 
-fn attach(b: &mut Board, file: &Path) -> Result<(), String> {
-    let job = snapshot_job(file)?;
+fn reuse(b: &Board, file: &Path) -> Result<Job, String> {
+    let template = b.project.resolve(&b.file, b.selected)?;
+    let base = template.parent().ok_or("Invalid workflow folder")?;
+    let mut job = read_job(&template).map_err(|_| "Cannot read the selected workflow")?;
+    if b.rows[b.selected].digest != Some(fingerprint(&job)) {
+        return Err("Workflow changed. Reload before copying steps.".into());
+    }
+    validate(&job)?;
+    let headers = input_headers(&job, base)?;
+    let dir = b.file.parent().ok_or("Invalid project folder")?;
+    let relative = Path::new(&b.project.workflows[b.selected])
+        .parent()
+        .ok_or("Invalid workflow path")?;
+    let snapshot = snapshot_job(file)?;
+    job.name = format!("{} · {}", job.name, snapshot.name);
+    for node in &mut job.nodes {
+        match node.kind.as_str() {
+            "csv" => {
+                if base.join(&node.key) == file {
+                    return Err("Choose a different CSV for the copied workflow.".into());
+                }
+                node.key = snapshot.nodes[0].key.clone();
+                node.value.clear();
+            }
+            "output" => node.key = snapshot.nodes[1].key.clone(),
+            "lookup" => {
+                // The copy lives beside the manifest, even for nested templates.
+                node.value = relative
+                    .join(&node.value)
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+            }
+            _ => {}
+        }
+    }
+    validate(&job)?;
+    if input_headers(&job, dir)? != headers {
+        return Err("CSV columns or order differ. Check the source or add a new workflow.".into());
+    }
+    Ok(job)
+}
+
+fn attach(b: &mut Board, file: &Path, copy_steps: bool) -> Result<(), String> {
     let path = file.with_extension("json");
     let dir = b.file.parent().ok_or("Invalid project folder")?;
-    if path.parent() != Some(dir)
+    if file
+        .extension()
+        .is_none_or(|v| !v.eq_ignore_ascii_case("csv"))
+        || path.parent() != Some(dir)
+        || file
+            .file_name()
+            .is_none_or(|s| s.to_string_lossy().chars().any(char::is_control))
         || path.to_string_lossy().ends_with(".studio.json")
         || path.to_string_lossy().ends_with(".receipt.json")
     {
         return Err("Choose a plain snapshot name beside the project".into());
+    }
+    if Project::load(&b.file)? != b.project || b.project.workflows.len() >= 256 {
+        return Err("Reload the project and check its workflow limit.".into());
+    }
+    let job = if copy_steps {
+        reuse(b, file)?
+    } else {
+        let job = snapshot_job(file)?;
+        input_headers(&job, dir)?;
+        job
+    };
+    if erp_flow_core::project::has_receipt(&job, dir)? {
+        return Err("An export already exists. Use a different snapshot name.".into());
     }
     let err = "Cannot add workflow. Keep the snapshot and use a new workflow name.";
     let mut tmp = NamedTempFile::new_in(dir).map_err(|_| err)?;
@@ -129,7 +189,7 @@ impl Sources {
                 .join()
                 .unwrap_or_else(|_| Err("Connector stopped unexpectedly".into()))
             {
-                Ok(v) => self.ready = Some(v),
+                Ok((path, count)) => self.ready = Some((path, Some(count))),
                 Err(e) => self.error = Some(e),
             }
         }
@@ -155,9 +215,18 @@ impl Sources {
                 return;
             }
             ui.label("Choose a trusted JSON request. Check the endpoint and environment references before connecting. A new CSV is saved beside this project.");
-            if tool(ui,"folder","Choose request",false).clicked() && let Some(path)=rfd::FileDialog::new().add_filter("Read request",&["json"]).pick_file(){
-                self.error=self.load(&path).err();
-            }
+            ui.horizontal(|ui|{
+                if tool(ui,"folder","Choose request",false).clicked() && let Some(path)=rfd::FileDialog::new().add_filter("Read request",&["json"]).pick_file(){
+                    self.error=self.load(&path).err();
+                }
+                if tool(ui,"database","Use local CSV",false).clicked() && let Some(path)=rfd::FileDialog::new().set_directory(b.file.parent().unwrap()).add_filter("Snapshot",&["csv"]).pick_file(){
+                    self.request=None;
+                    self.ready=None;
+                    self.error=None;
+                    if path.parent()!=b.file.parent(){self.error=Some("Choose a CSV beside this project.".into());}
+                    else {self.ready=Some((path,None));}
+                }
+            });
             if let Some(r)=&self.request{
                 ui.label(RichText::new(format!("{}   /   {}",r.config["type"].as_str().unwrap_or_default(),r.entity)).font(heading(15.)).color(MINT));
                 if let Some(ids)=&self.companies {
@@ -190,10 +259,21 @@ impl Sources {
                 }
             }
             if let Some((file,count))=&self.ready{
-                ui.colored_label(SUCCESS,format!("{} rows saved   ·   {}",num(*count),file.file_name().unwrap().to_string_lossy()));
-                if tool(ui,"new","Add as workflow",true).clicked(){
-                    match attach(b,file){Ok(())=>close=true,Err(e)=>self.error=Some(e)}
+                let status = count.map(|n|format!("{} rows saved",num(n))).unwrap_or_else(||"Local CSV".into());
+                ui.colored_label(SUCCESS,format!("{status}   ·   {}",file.file_name().unwrap().to_string_lossy()));
+                if let Some(row)=b.rows.get(b.selected) {
+                    ui.add(Label::new(format!("Template  ·  {}",row.title)).truncate()).on_hover_text(&row.title);
+                    if let Some(note)=b.catalog.as_ref().and_then(|c|c.note(&b.project.workflows[b.selected])){ui.colored_label(GOLD,note);}
+                    ui.colored_label(DIM,"Copy saved steps and mappings to a new workflow with matching CSV headers. Recheck company and lookup scope. Notes and receipts stay with the original.");
                 }
+                ui.horizontal(|ui|{
+                    if !b.rows.is_empty() && tool(ui,"map","Copy selected steps",true).clicked(){
+                        match attach(b,file,true){Ok(())=>close=true,Err(e)=>self.error=Some(e)}
+                    }
+                    if tool(ui,"new","Add as workflow",b.rows.is_empty()).clicked(){
+                        match attach(b,file,false){Ok(())=>close=true,Err(e)=>self.error=Some(e)}
+                    }
+                });
             }
             if let Some(err)=&self.error{ui.colored_label(DANGER,err);}
         });
@@ -246,16 +326,63 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_reuses_nested_lookups_mappings_and_layout_without_reusing_outputs() {
+        let d = demo_project().unwrap();
+        let root = d.path();
+        let nested = root.join("archive");
+        fs::create_dir(&nested).unwrap();
+        for name in ["assets.csv", "sites.csv", "lookup.json"] {
+            fs::rename(root.join(name), nested.join(name)).unwrap();
+        }
+        let manifest = root.join("demo.studio.json");
+        let mut project = Project::load(&manifest).unwrap();
+        project.workflows[2] = "archive/lookup.json".into();
+        project.save(&manifest).unwrap();
+        let mut b = Board::open(manifest).unwrap();
+        b.selected = 2;
+        let source = nested.join("lookup.json");
+        let original = fs::read(&source).unwrap();
+        let file = root.join("refresh.csv");
+        fs::copy(nested.join("assets.csv"), &file).unwrap();
+        attach(&mut b, &file, true).unwrap();
+        assert_eq!(b.selected, 3);
+        let job = read_job(&root.join("refresh.json")).unwrap();
+        let mut expected = read_job(&source).unwrap();
+        expected.name.push_str(" · refresh");
+        expected.nodes[0].key = "refresh.csv".into();
+        expected.nodes[1].value = "archive/sites.csv".into();
+        expected.nodes[3].key = "refresh-review.csv".into();
+        assert_eq!(fingerprint(&job), fingerprint(&expected));
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert!(!root.join("refresh-review.csv").exists());
+    }
+
+    #[test]
+    fn reuse_rejects_column_drift_and_changed_templates_before_writing() {
+        let d = demo_project().unwrap();
+        let root = d.path();
+        let mut b = Board::open(root.join("demo.studio.json")).unwrap();
+        let file = root.join("refresh.csv");
+        fs::write(&file, "wrong,header\n").unwrap();
+        assert!(attach(&mut b, &file, true).unwrap_err().contains("columns"));
+        fs::copy(root.join("contacts.csv"), &file).unwrap();
+        fs::copy(root.join("custom.json"), root.join("contacts.json")).unwrap();
+        assert!(attach(&mut b, &file, true).unwrap_err().contains("changed"));
+        assert!(!root.join("refresh.json").exists());
+        assert_eq!(b.project.workflows.len(), 3);
+    }
+
+    #[test]
     fn snapshot_adds_an_editable_workflow_without_connection_settings() {
         let d = demo_project().unwrap();
         let mut b = Board::open(d.path().join("demo.studio.json")).unwrap();
         let file = d.path().join("fresh.csv");
         fs::write(&file, "code\n001\n").unwrap();
-        attach(&mut b, &file).unwrap();
+        attach(&mut b, &file, false).unwrap();
         let job = read_job(&d.path().join("fresh.json")).unwrap();
         assert_eq!(job.nodes[0].key, "fresh.csv");
         assert_eq!(b.project.workflows.last().unwrap(), "fresh.json");
-        assert!(attach(&mut b, &file).is_err());
+        assert!(attach(&mut b, &file, false).is_err());
         assert!(!d.path().join("fresh-review.csv").exists());
     }
 }
