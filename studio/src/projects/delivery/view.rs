@@ -67,6 +67,49 @@ fn check_reports(paths: &[PathBuf], live: &Live, stop: &AtomicBool) -> Result<St
     ))
 }
 
+fn business_results(ui: &mut Ui, m: &Meter) {
+    if m.domains.is_empty() {
+        return;
+    }
+    ui.add_space(6.);
+    caption(
+        ui,
+        if m.mail_capture.is_some() {
+            "SOURCE METADATA"
+        } else {
+            "ARCHIVE CHECKS   /   HISTORICAL EVIDENCE"
+        },
+    );
+    ui.add_space(4.);
+    ui.horizontal_wrapped(|ui| {
+        for r in &m.domains {
+            let label = domains::CHECKS
+                .iter()
+                .find(|(key, _)| *key == r.domain)
+                .unwrap()
+                .1;
+            frame().corner_radius(8).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width(if r.inbox.is_some() { 218. } else { 152. });
+                    ui.label(RichText::new(label).color(TEXT).strong());
+                    let (value, color) = if r.exceptions > 0 {
+                        (
+                            format!("{} of {} differ", num(r.exceptions), num(r.processed)),
+                            GOLD,
+                        )
+                    } else {
+                        (format!("{} checked", num(r.processed)), SUCCESS)
+                    };
+                    ui.colored_label(color, value);
+                    if let (Some(a), Some(b)) = (r.inbox, r.outbox) {
+                        ui.small(format!("Inbox {}   ·   Outbox {}", num(a), num(b)));
+                    }
+                });
+            });
+        }
+    });
+}
+
 fn review_summary(ui: &mut Ui, m: &Meter) {
     let totals = m.totals();
     ui.columns(4, |columns| {
@@ -533,6 +576,11 @@ impl Delivery {
 
     fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
         if self.running() {
+            if lock(&self.meter).checking_domain == Some("Mail metadata") {
+                ui.spinner();
+                ui.label("Saving a private checkpoint…");
+                return;
+            }
             if lock(&self.meter).operator.is_some() {
                 ui.spinner();
                 ui.label("Waiting for the operator to finish safely…");
@@ -559,11 +607,46 @@ impl Delivery {
                     self.start(Action::Review(false));
                 }
                 if tool(ui, "layers", "Check all", false)
-                    .on_hover_text("Check all workflows (Ctrl/Cmd+B)")
+                    .on_hover_text(
+                        "Review every workflow and registered archive check offline (Ctrl/Cmd+B)",
+                    )
                     .clicked()
                     || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B))
                 {
                     self.start(Action::Review(true));
+                }
+                if let Some(verifier) = self.setup.as_ref().and_then(|s| s.verifier.clone()) {
+                    if !verifier.domain_checks.is_empty()
+                        && tool(ui, "shield", "Archive checks", false)
+                            .on_hover_text(
+                                "Check historical evidence and rehearse recovery offline.",
+                            )
+                            .clicked()
+                    {
+                        let verifier = verifier.clone();
+                        self.spawn(None, move |meter, stop| {
+                            Ok((verifier.archives(meter, stop)?, None))
+                        });
+                    }
+                    if verifier.domain_checks.iter().any(|key| key == "recovery")
+                        && tool(ui, "clock", "Recovery plan", false)
+                            .on_hover_text(
+                                "Count unfinished files and tickets without transferring data.",
+                            )
+                            .clicked()
+                    {
+                        let verifier = verifier.clone();
+                        self.spawn(None, move |_, _| Ok((verifier.recovery()?, None)));
+                    }
+                    if verifier.mail_capture
+                        && tool(ui, "database", "Capture mail metadata", false)
+                            .on_hover_text("Read or resume a bounded source snapshot. No addresses, content or sending.")
+                            .clicked()
+                    {
+                        self.spawn(None, move |meter, stop| {
+                            Ok((verifier.capture_mail(meter, stop)?, None))
+                        });
+                    }
                 }
                 if let Some(verifier) = self
                     .setup
@@ -831,10 +914,19 @@ impl Delivery {
                 {
                     let m=&snapshot;
                     let reviewing=archive && m.scope>0;
-                    if m.source_check.is_none() {track(ui,m,archive);}
+                    if m.source_check.is_none() && (m.scope>0 || (m.checking_domain.is_none() && m.domains.is_empty())) {track(ui,m,archive);}
+                    business_results(ui,m);
                     ui.add_space(6.);
                     if busy && let Some(start)=m.started{
-                        if let Some(check) = m.source_check {
+                        if let Some(name)=m.checking_domain{
+                            ui.horizontal(|ui|{
+                                ui.spinner();
+                                ui.colored_label(MINT,format!("Checking {name}    ·    {:.1} s",start.elapsed().as_secs_f32()));
+                            });
+                            if let Some((done,total))=m.mail_capture{
+                                ui.add(egui::ProgressBar::new(done as f32/total as f32).text(format!("{} / {} records",num(done),num(total))));
+                            }
+                        }else if let Some(check) = m.source_check {
                             ui.horizontal(|ui|{
                                 ui.spinner();
                                 let progress = if check.pass == 0 {
@@ -862,7 +954,7 @@ impl Delivery {
                         }else{ui.horizontal(|ui|{ui.spinner();ui.colored_label(MINT,"Checking inputs…");});}
                     }
                     if let Some(text)=&self.notice{
-                        let warning=m.reports.iter().any(|r|r.reason.is_some());
+                        let warning=m.reports.iter().any(|r|r.reason.is_some())||m.domains.iter().any(|r|r.exceptions>0);
                         match text{
                             Ok(text)=>{ui.colored_label(if warning{GOLD}else{SUCCESS},text);}
                             Err(text)=>{ui.colored_label(DANGER,text);}

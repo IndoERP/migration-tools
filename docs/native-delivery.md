@@ -129,3 +129,40 @@ The command `erp-migration-connect --check-report FILE` runs the same offline ch
 - For [monthly ledger controls](../examples/delivery/periods.json), supply `kind` equal to `ledger_periods`. Normalize both sides to the same company, month, account and currency identifiers. Use decimal strings and a shared precision of 0–38 decimal places. Each key may appear once per side. Differences in line counts and movements are checked separately from closing balances. A discrepancy carries forward through active months of that company even if the account goes dormant.
 - For [analytic allocations](../examples/delivery/analytic.json), use `analytic_projection`. Supply the source and destination company IDs, a one-to-one account mapping with source root plans, source distributions and projected results keyed by source record ID. Use positive numeric IDs and percentages with at most six decimal places. Composite keys use comma-separated IDs. The check reports missing, unexpected, invalid or changed rows.
 - For an expansion check, supply `request`, `summary` and `expanded` without a top-level `kind`. Use the same report, companies, dates and options, changing only `unfold_all` from false to true. For Partner Ledger also include `partner` with `columns` holding the three zero-based debit, credit and balance positions in each row's cells and `pages` containing every additional page with its `parent`, `offset` and `lines`. The opening row does not count toward page offsets. Without those details, extra page markers indicate partial coverage. Expansion checks internal consistency only.
+
+### Historical checks and recovery
+
+The private reviewer registration accepts an optional `domain_checks` array.
+For example, use `["payroll", "ledger", "stock", "mail", "recovery", "approvals", "marketing"]`
+or a subset implemented by the registered reviewer. Omit it for workflow-only
+review. Unknown or duplicate names invalidate the registration. A project file
+cannot register a command or enable source access.
+
+**Check all** runs the saved workflows first, then each registered offline
+check. **Archive checks** runs just those checks. The reviewer receives
+`domain-<name> <absolute-project-path>` and returns one aggregate JSON object
+of at most 4096 bytes. A completed comparison with differences still exits
+successfully and appears in amber. An invalid or incomplete comparison stops
+the run. The workflow totals exclude these archive counts. Matching a past
+checkpoint does not establish the current destination balance.
+
+```json
+{"domain":"ledger","status":"differences","processed":8,"exceptions":1}
+```
+
+Use `verified` for zero exceptions. The mail result also requires unsigned
+`inbox` and `outbox` counts. For recovery, implement `recovery-plan` to show
+paused file and ticket counts, including started tickets without a receipt.
+The plan does not transfer files or change the pause state.
+
+```json
+{"status":"paused","files_planned":4,"files_completed":4,"files_remaining":0,"tickets_planned":3,"tickets_completed":2,"tickets_remaining":1,"tickets_started":1}
+```
+
+**Capture mail metadata** is a separate, explicit online action enabled with
+`"mail_capture": true`. It calls `mail-capture` with `STUDIO_MAIL_PROGRESS=1`.
+The reviewer emits newline-delimited progress objects with increasing `done`
+and a fixed positive `total`, followed by the aggregate mail result. The
+processed count must match the final total. The operator owns private,
+resumable storage. It must exclude addresses, message bodies and display
+names, and must never send mail. This action never runs through **Check all**.

@@ -5,6 +5,7 @@ use erp_migration_connectors::{
     delivery::Mode,
     pipeline::{self, Prepared, Recipe, legacy},
 };
+mod domains;
 mod reviewer;
 mod view;
 use reviewer::Operation;
@@ -94,6 +95,9 @@ struct SourceProgress {
 }
 #[derive(Clone, Default)]
 struct Meter {
+    domains: Vec<domains::Counts>,
+    checking_domain: Option<&'static str>,
+    mail_capture: Option<(u64, u64)>,
     checking: Option<(usize, usize)>,
     source_check: Option<SourceProgress>,
     operator: Option<Operation>,
@@ -291,10 +295,13 @@ impl Delivery {
             if let Action::Review(all) = action {
                 let reviewer = reviewer::Reviewer::load(&file)
                     .ok_or("Install the offline verifier for this project.")?;
-                return Ok((
-                    reviewer.run(if all { 0..total } else { index..index + 1 }, meter, cancel)?,
-                    None,
-                ));
+                let mut text =
+                    reviewer.run(if all { 0..total } else { index..index + 1 }, meter, cancel)?;
+                if all && !reviewer.domain_checks.is_empty() {
+                    text.push_str("   ·   ");
+                    text.push_str(&reviewer.archives(meter, cancel)?);
+                }
+                return Ok((text, None));
             }
             let mut progress =
                 |stage: pipeline::Stage, n: u64, t: u64| lock(meter).tick(stage as usize, n, t);

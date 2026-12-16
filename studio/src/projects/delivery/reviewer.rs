@@ -23,6 +23,10 @@ pub(super) struct Reviewer {
     pub(super) service_checks: bool,
     #[serde(default)]
     pub(super) source_changes: bool,
+    #[serde(default)]
+    pub(super) domain_checks: Vec<String>,
+    #[serde(default)]
+    pub(super) mail_capture: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -344,6 +348,7 @@ impl Reviewer {
         (this.executable.is_absolute()
             && this.project.is_absolute()
             && this.project == file
+            && domains::supported(&this.domain_checks)
             && this.sha256.len() == 64)
             .then_some(this)
     }
@@ -363,6 +368,9 @@ impl Reviewer {
         let mut cmd = Command::new(&self.executable);
         cmd.env_clear();
         cmd.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+        if action == "mail-capture" {
+            cmd.env("STUDIO_MAIL_PROGRESS", "1");
+        }
         if action == "source-window" {
             cmd.env("STUDIO_SOURCE_PROGRESS", "1");
         }
@@ -392,6 +400,52 @@ impl Reviewer {
             return Err(FAIL.into());
         }
         Ok(bytes)
+    }
+    pub(super) fn archives(&self, meter: &Live, stop: &AtomicBool) -> Result<String, String> {
+        if self.domain_checks.is_empty() || Self::load(&self.project).as_ref() != Some(self) {
+            return Err(FAIL.into());
+        }
+        domains::offline(&self.domain_checks, meter, stop, |action| {
+            // Recovery owns a scratch directory and must finish cleanup.
+            if action == "domain-recovery" {
+                return self.snapshot(action);
+            }
+            self.check()?;
+            cancellable_read(self.command(action)?, stop)
+        })
+    }
+    pub(super) fn capture_mail(&self, meter: &Live, stop: &AtomicBool) -> Result<String, String> {
+        const ERROR: &str = "Mail capture stopped. Inspect the private checkpoint before resuming.";
+        if !self.mail_capture
+            || Self::load(&self.project).as_ref() != Some(self)
+            || stop.load(Ordering::Relaxed)
+        {
+            return Err(ERROR.into());
+        }
+        self.check()?;
+        lock(meter).checking_domain = Some("Mail metadata");
+        let mut child = self.command("mail-capture")?.spawn().map_err(|_| ERROR)?;
+        let mut reader = BufReader::new(child.stdout.take().expect("piped"));
+        let result = domains::stream(&mut reader, meter);
+        if result.is_err() {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        }
+        if !child.wait().map_err(|_| ERROR)?.success() {
+            return Err(ERROR.into());
+        }
+        let r = result.map_err(|_| ERROR)?;
+        let mut m = lock(meter);
+        m.domains.push(r);
+        m.checking_domain = None;
+        Ok("Mail checkpoint verified locally. No messages sent.".into())
+    }
+    pub(super) fn recovery(&self) -> Result<String, String> {
+        if !self.domain_checks.iter().any(|key| key == "recovery")
+            || Self::load(&self.project).as_ref() != Some(self)
+        {
+            return Err(FAIL.into());
+        }
+        domains::recovery(&self.snapshot("recovery-plan")?)
     }
     pub(super) fn status(&self) -> Result<String, String> {
         pause_summary(&self.snapshot("status")?)
@@ -524,6 +578,41 @@ impl Reviewer {
             total - holds
         ))
     }
+}
+
+// Only for offline readers. Never terminate a writer or a checkpoint update.
+fn cancellable_read(mut cmd: Command, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+    if stop.load(Ordering::Relaxed) {
+        return Err("Review stopped.".into());
+    }
+    let mut child = cmd.stdout(Stdio::piped()).spawn().map_err(|_| FAIL)?;
+    let out = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        out.take(4097).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err("Review stopped.".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(FAIL.into());
+            }
+        }
+    };
+    let bytes = reader.join().map_err(|_| FAIL)?.map_err(|_| FAIL)?;
+    if !status.success() || bytes.len() > 4096 {
+        return Err(FAIL.into());
+    }
+    Ok(bytes)
 }
 
 fn operator_stream(
@@ -781,6 +870,28 @@ mod tests {
             assert!(operator_stream(bad.as_bytes(), Operation::Apply, &m).is_err());
         }
     }
+    #[test]
+    fn stopping_an_offline_read_does_not_wait_for_its_output() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = stop.clone();
+        let signal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            token.store(true, Ordering::Relaxed);
+        });
+        let cmd = Command::new(std::env::current_exe().unwrap());
+        assert!(cancellable_read(cmd, &AtomicBool::new(true)).is_err());
+        #[cfg(unix)]
+        {
+            let mut sleeper = Command::new("/bin/sleep");
+            sleeper.arg("4");
+            assert_eq!(
+                cancellable_read(sleeper, &stop).unwrap_err(),
+                "Review stopped."
+            );
+        }
+        signal.join().unwrap();
+    }
+
     #[test]
     fn pause_status_requires_a_consistent_complete_snapshot() {
         let valid = serde_json::json!({
