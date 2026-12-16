@@ -99,6 +99,8 @@ After a successful delivery, remove the workflow from `delivery_workflows` and r
 
 A reviewer that implements both `ticket-cases` and `ticket-hours` can opt in with `"service_checks": true`. **Service history** checks archived ticket conversations, files, access grants and service-hour statements. Only aggregate counts are shown. The two archives can cover different populations and must be checked independently.
 
+Set `"source_changes": true` in the private registration to enable **Check source changes** from any archived workflow. The pinned reviewer receives `source-window <absolute-project-path>` and reads the live source for the whole project without writing to either ERP. The first verified run establishes a private baseline. Later checks show newly visible, changed and no longer visible records. A change in visibility alone does not prove a deletion. The reviewer must fail if the source moves during a check and emit only one aggregate JSON line on success, for example `{"status":"verified","models":3,"records":42,"entered":1,"changed":2,"no_longer_visible":0,"baseline":false}`. The initial baseline uses `true` and zero changes.
+
 ## Offline report checks
 
 In **ERP delivery**, choose **Check report** and select one or more private JSON files of up to 64 MiB each. The worker opens one file at a time, shows progress and stops at the first error. Results follow the order returned by the file chooser. A plan without a receipt remains a plan even if every check completes. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.

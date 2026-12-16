@@ -565,6 +565,24 @@ impl Delivery {
                 {
                     self.start(Action::Review(true));
                 }
+                if let Some(verifier) = self
+                    .setup
+                    .as_ref()
+                    .and_then(|s| s.verifier.as_ref())
+                    .filter(|v| v.source_changes)
+                    && tool(ui, "database", "Check source changes", false)
+                        .on_hover_text(
+                            "Read the live source for the whole project and compare with the last local baseline. No ERP writes.",
+                        )
+                        .clicked()
+                {
+                    let verifier = verifier.clone();
+                    let file = file.to_owned();
+                    self.spawn(None, move |meter, stop| {
+                        lock(meter).source_check = true;
+                        Ok((verifier.source_window(&file, stop)?, None))
+                    });
+                }
                 if self
                     .setup
                     .as_ref()
@@ -776,6 +794,17 @@ impl Delivery {
             .filter(|_| archive)
             .and_then(|r| r.target(index))
             .map(str::to_owned);
+        let section = if target_name.is_some() {
+            "WORKFLOW    /    REGISTERED DELIVERY"
+        } else if rehearsal {
+            "WORKFLOW    /    ISOLATED REHEARSAL"
+        } else if archive && setup.verifier.as_ref().is_some_and(|v| v.source_changes) {
+            "WORKFLOW    /    READ ONLY"
+        } else if archive {
+            "OFFLINE REVIEW    /    SAVED EVIDENCE"
+        } else {
+            "DELIVERY    /    SAVED WORKFLOW"
+        };
         // Do not hold the progress lock while painting or opening file dialogs.
         let snapshot = lock(&self.meter).clone();
         let title = if snapshot.opening {
@@ -794,7 +823,7 @@ impl Delivery {
             egui::Frame::NONE.inner_margin(Margin::symmetric(24,20)).show(ui,|ui|{
                 ui.set_min_width(if archive{650.}else{870.});
                 ui.set_width(ui.available_width().max(ui.min_size().x));
-                caption(ui,if target_name.is_some(){"WORKFLOW    /    REGISTERED DELIVERY"}else if rehearsal{"WORKFLOW    /    ISOLATED REHEARSAL"}else if archive{"OFFLINE REVIEW    /    SAVED EVIDENCE"}else{"DELIVERY    /    SAVED WORKFLOW"});
+                caption(ui,section);
                 ui.add(Label::new(RichText::new(title).font(heading(24.))).truncate());
                 ui.add_space(9.);
                 ui.horizontal_wrapped(|ui|self.controls(ui,archive,file,index));
@@ -802,10 +831,15 @@ impl Delivery {
                 {
                     let m=&snapshot;
                     let reviewing=archive && m.scope>0;
-                    track(ui,m,archive);
+                    if !m.source_check {track(ui,m,archive);}
                     ui.add_space(6.);
                     if busy && let Some(start)=m.started{
-                        if let Some((number,count))=m.checking{
+                        if m.source_check {
+                            ui.horizontal(|ui|{
+                                ui.spinner();
+                                ui.colored_label(MINT,format!("Checking the live source for the entire project    ·    {:.1} s",start.elapsed().as_secs_f32()));
+                            });
+                        } else if let Some((number,count))=m.checking{
                             ui.colored_label(MINT,format!("Checking file {number} of {count}    ·    {:.1} s",start.elapsed().as_secs_f32()));
                         }else if reviewing{
                             ui.colored_label(MINT,format!("Checking workflow {:02}    ·    {} of {} complete    ·    {:.1} s",m.current+1,m.reports.len(),m.scope,start.elapsed().as_secs_f32()));

@@ -21,6 +21,8 @@ pub(super) struct Reviewer {
     verification_workflows: Vec<usize>,
     #[serde(default)]
     pub(super) service_checks: bool,
+    #[serde(default)]
+    pub(super) source_changes: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +110,50 @@ fn service_summary(tickets: &[u8], hours: &[u8]) -> Result<String, String> {
         num(h.cases),
         num(h.rows),
         num(h.lanes)
+    ))
+}
+
+const SOURCE_INCOMPLETE: &str =
+    "Source check incomplete. Check connectivity and access, then retry when the source is stable.";
+
+fn source_summary(bytes: &[u8]) -> Result<String, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Window {
+        status: String,
+        models: u64,
+        records: u64,
+        entered: u64,
+        changed: u64,
+        no_longer_visible: u64,
+        baseline: bool,
+    }
+    let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let w: Window = serde_json::from_slice(line).map_err(|_| SOURCE_INCOMPLETE)?;
+    if line.contains(&b'\n')
+        || w.status != "verified"
+        || w.models == 0
+        || w.entered
+            .checked_add(w.changed)
+            .is_none_or(|n| n > w.records)
+        || (w.baseline && (w.entered != 0 || w.changed != 0 || w.no_longer_visible != 0))
+    {
+        return Err(SOURCE_INCOMPLETE.into());
+    }
+    let comparison = if w.baseline {
+        "Initial baseline saved. Run again to compare changes.".to_owned()
+    } else {
+        format!(
+            "{} newly visible    ·    {} changed    ·    {} no longer visible",
+            num(w.entered),
+            num(w.changed),
+            num(w.no_longer_visible)
+        )
+    };
+    Ok(format!(
+        "Source verified    ·    {} models    ·    {} records    ·    Read only\n{comparison}",
+        num(w.models),
+        num(w.records)
     ))
 }
 
@@ -276,6 +322,22 @@ impl Reviewer {
     }
     pub(super) fn status(&self) -> Result<String, String> {
         pause_summary(&self.snapshot("status")?)
+    }
+    pub(super) fn source_window(&self, file: &Path, stop: &AtomicBool) -> Result<String, String> {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Source check stopped.".into());
+        }
+        if !self.source_changes || Self::load(file).as_ref() != Some(self) {
+            return Err("Source check unavailable. Reopen the registered project.".into());
+        }
+        // Let the operator finish its local checkpoint before honoring a stop.
+        let bytes = self
+            .snapshot("source-window")
+            .map_err(|_| SOURCE_INCOMPLETE)?;
+        if stop.load(Ordering::Relaxed) {
+            return Err("Source check stopped. The local baseline may have advanced.".into());
+        }
+        source_summary(&bytes)
     }
     pub(super) fn service(&self) -> Result<String, String> {
         if !self.service_checks || Self::load(&self.project).as_ref() != Some(self) {
@@ -447,6 +509,62 @@ fn operator_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_check_requires_opt_in_without_granting_delivery() {
+        let mut config = serde_json::json!({
+            "project":"/demo", "executable":"/bin/example", "sha256":"a".repeat(64)
+        });
+        let default: Reviewer = serde_json::from_value(config.clone()).unwrap();
+        assert!(!default.source_changes);
+        config["source_changes"] = true.into();
+        let r: Reviewer = serde_json::from_value(config).unwrap();
+        assert!(r.source_changes);
+        assert!(!r.permits(0) && !r.can_apply(0) && r.target(0).is_none());
+        let command = r.command("source-window").unwrap();
+        assert!(command.get_args().eq(["source-window", "/demo"]));
+        assert_eq!(
+            r.source_window(&r.project, &AtomicBool::new(true))
+                .unwrap_err(),
+            "Source check stopped."
+        );
+    }
+
+    #[test]
+    fn source_check_distinguishes_initial_baseline_and_newly_visible_rows() {
+        let baseline = br#"{"status":"verified","models":3,"records":5,"entered":0,"changed":0,"no_longer_visible":0,"baseline":true}"#;
+        assert!(
+            source_summary(baseline)
+                .unwrap()
+                .contains("Initial baseline")
+        );
+        let delta = br#"{"status":"verified","models":3,"records":5,"entered":2,"changed":3,"no_longer_visible":7,"baseline":false}
+"#;
+        let summary = source_summary(delta).unwrap();
+        assert!(summary.contains("2 newly visible"));
+        assert!(summary.contains("3 changed"));
+        assert!(summary.contains("7 no longer visible"));
+    }
+
+    #[test]
+    fn source_check_rejects_partial_inconsistent_or_extra_output() {
+        let line = r#"{"status":"verified","models":3,"records":5,"entered":2,"changed":3,"no_longer_visible":0,"baseline":false}"#;
+        for invalid in [
+            line.replace("verified", "incomplete"),
+            line.replace("false", "true"),
+            line.replace(":3,", ":-1,"),
+            line.replace(":2,", ":18446744073709551615,"),
+            line.replace(":5,", ":4,"),
+            line.replace(",\"changed\":3", ""),
+            line.replace("}", ",\"detail\":\"unexpected\"}"),
+            format!("{line}\n{line}"),
+        ] {
+            assert_eq!(
+                source_summary(invalid.as_bytes()).unwrap_err(),
+                SOURCE_INCOMPLETE
+            );
+        }
+    }
+
     #[test]
     fn live_checks_do_not_authorize_or_report_qa() {
         let m = Live::default();
