@@ -327,7 +327,7 @@ fn project_refuses_empty_escaping_oversized_and_excessive_workflows() {
         Project::open(&manifest(root, &files))
             .err()
             .unwrap()
-            .contains("64 workflows")
+            .contains("128 workflows")
     );
     for filename in &files[..5] {
         let path = root.join(filename);

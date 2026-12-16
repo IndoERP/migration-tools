@@ -12,6 +12,7 @@ from pathlib import Path
 from .business_accounting import accounting
 from .business_documents import documents
 from .business_stock import stock
+from .native_connectors import csv_source
 
 # Methods verified in ERPForAll's addons/account/src/moves/post.rs and
 # addons/stock/src/done.rs. The postcondition also governs uncertain retries.
@@ -177,6 +178,9 @@ def _amount(row, key):
 
 
 def _read(path, required):
+    if source := csv_source(path):
+        yield from source.rows("csv", required)
+        return
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         if not set(required) <= set(reader.fieldnames or []):

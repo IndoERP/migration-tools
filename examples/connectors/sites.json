@@ -1,0 +1,11 @@
+{
+  "config": {
+    "type": "file",
+    "entities": {
+      "sites": { "path": "../studio/sites.csv" }
+    }
+  },
+  "operation": "rows",
+  "entity": "sites",
+  "fields": ["company_id", "source_id", "external_id"]
+}

@@ -4,7 +4,15 @@ from .common import SourceError
 
 
 def open_source(config, base_dir):
+    from ..native_connectors import NativeOdooSource, NativeSource, executable
+
     kind = config.get("type")
+    if path := executable(SourceError):
+        if kind in {"odoo-mcp", "odoo-postgres"}:
+            return NativeOdooSource(path, config, base_dir)
+        if kind in {"file", "sap", "oracle", "dynamics"}:
+            return NativeSource(path, config, base_dir)
+        raise SourceError("Unknown native source type")
     if kind == "file":
         from .files import FileSource
 

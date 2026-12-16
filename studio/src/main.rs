@@ -819,6 +819,16 @@ fn write_job(path: &Path, job: &Job) -> std::io::Result<()> {
     temp.persist(path)?;
     Ok(())
 }
+// This file is an operator preference. A project cannot choose a startup path.
+fn startup_project(config: &Path) -> Option<PathBuf> {
+    let meta = config.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 16384 {
+        return None;
+    }
+    let path: PathBuf = serde_json::from_slice(&std::fs::read(config).ok()?).ok()?;
+    (path.is_absolute() && path.to_string_lossy().ends_with(".studio.json")).then_some(path)
+}
+
 fn main() -> eframe::Result {
     // A stdio client must never open a desktop window or receive GUI output.
     let mut args = std::env::args_os().skip(1);
@@ -838,6 +848,18 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let project = if flag.as_deref() == Some(std::ffi::OsStr::new("--project")) {
+        let Some(file) = args.next().filter(|_| args.next().is_none()) else {
+            eprintln!("Usage: erp-migration-studio --project /path/to/project.studio.json");
+            std::process::exit(2);
+        };
+        let path = PathBuf::from(file);
+        Some(std::path::absolute(&path).unwrap_or(path))
+    } else {
+        std::env::home_dir().and_then(|home| {
+            startup_project(&home.join(".config/erp-migration-studio/startup.json"))
+        })
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1360., 825.])
@@ -847,9 +869,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ERPForAll Migration Studio",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme(&cc.egui_ctx);
-            Ok(Box::new(Studio::new()))
+            let mut studio = Studio::new();
+            if let Some(file) = project {
+                studio.projects.open_file(file);
+            }
+            Ok(Box::new(studio))
         }),
     )
 }
@@ -857,6 +883,22 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_only_accepts_an_absolute_project_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("startup.json");
+        for path in [
+            PathBuf::from("relative.studio.json"),
+            dir.path().join("job.json"),
+        ] {
+            std::fs::write(&config, serde_json::to_vec(&path).unwrap()).unwrap();
+            assert!(startup_project(&config).is_none());
+        }
+        let path = dir.path().join("local.studio.json");
+        std::fs::write(&config, serde_json::to_vec(&path).unwrap()).unwrap();
+        assert_eq!(startup_project(&config).unwrap(), path);
+    }
 
     #[test]
     fn opening_a_job_by_path_does_not_run_it_or_drop_edits_on_invalid_input() {

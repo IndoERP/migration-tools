@@ -21,7 +21,7 @@ const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const MAX_FRAME: u64 = 64 * 1024;
 const MAX_JOB: u64 = 4 * 1024 * 1024;
-const MAX_WORKFLOWS: usize = 64;
+const MAX_WORKFLOWS: usize = 128;
 const TOOLS: [(&str, &str); 3] = [
     (
         "studio_describe",
@@ -66,7 +66,7 @@ impl Project {
             let project = erp_flow_core::project::Project::load(path)
                 .map_err(|_| "Cannot open the saved Studio project")?;
             if !(1..=MAX_WORKFLOWS).contains(&project.workflows.len()) {
-                return Err("A Studio MCP project must contain 1 to 64 workflows".into());
+                return Err("A Studio MCP project must contain 1 to 128 workflows".into());
             }
             for index in 0..project.workflows.len() {
                 let file = project

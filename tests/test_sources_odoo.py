@@ -1,5 +1,7 @@
 """Read-only Odoo contracts exercised against real MCP and PostgreSQL transports."""
 
+import json
+import shutil
 import os
 import sys
 import uuid
@@ -9,7 +11,17 @@ import pytest
 from erp_migrate.sources import SourceError, open_source
 
 
-def test_stdio_mcp_reads_metadata_through_tools_list(tmp_path):
+@pytest.fixture(params=["legacy", "rust"])
+def transport(request, monkeypatch):
+    if request.param == "rust":
+        binary = shutil.which("erp-migration-connect")
+        if not binary:
+            pytest.skip("requires the Rust connector executable")
+        monkeypatch.setenv("ERP_MIGRATION_CONNECTOR", binary)
+    return request.param
+
+
+def test_stdio_mcp_reads_metadata_through_tools_list(tmp_path, transport, monkeypatch):
     program = tmp_path / "synthetic_mcp.py"
     program.write_text(
         """import json
@@ -24,6 +36,11 @@ if __name__ == '__main__':
     server.run(transport='stdio')
 """
     )
+    if transport == "rust":
+        monkeypatch.setenv(
+            "ERP_MIGRATION_MCP_STDIO_JSON",
+            json.dumps({"command": sys.executable, "args": [str(program)]}),
+        )
     src = open_source(
         {
             "type": "odoo-mcp",
@@ -41,7 +58,7 @@ if __name__ == '__main__':
 @pytest.mark.skipif(
     not os.getenv("MIGRATION_TEST_PG_DSN"), reason="requires disposable PostgreSQL"
 )
-def test_backup_registry_relations_xmlids_and_repeatable_read(tmp_path):
+def test_backup_registry_relations_xmlids_and_repeatable_read(tmp_path, transport):
     from psycopg import connect, sql
 
     schema = "migration_tests_" + uuid.uuid4().hex
@@ -129,6 +146,10 @@ def test_backup_registry_relations_xmlids_and_repeatable_read(tmp_path):
             combo = open_source({**src.config, "filestore": str(tmp_path)}, tmp_path)
             assert combo.read_binary("ir.attachment", 1, "datas") == value
             assert combo.read_binary("ir.attachment", 1, "raw") == value
+            if transport == "rust":
+                with pytest.raises(SourceError, match="differs"):
+                    src.for_company(3)
+                return
             with src._db() as db:
                 assert (
                     db.execute("SHOW transaction_read_only").fetchone()[

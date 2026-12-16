@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check the Rust runner and desktop
         run: |
-          for package in flow-core studio; do
+          for package in flow-core connectors studio; do
             cargo fmt --manifest-path "$package/Cargo.toml" --check
             cargo clippy --locked --manifest-path "$package/Cargo.toml" --all-targets -- -D warnings
             cargo test --locked --manifest-path "$package/Cargo.toml"
@@ -53,4 +53,4 @@ jobs:
           erp-migration-run --project "$project"
           erp-migration-run --project "$project" --write
           erp-migration-run --project "$project" --write --resume
-          python -m pytest tests/test_studio.py tests/test_studio_mcp.py
+          python -m pytest tests/test_studio.py tests/test_studio_mcp.py tests/test_native_connectors.py tests/test_native_originals.py tests/test_native_discovery_bridge.py

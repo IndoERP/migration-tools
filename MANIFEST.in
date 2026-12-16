@@ -15,3 +15,7 @@ recursive-include native/src *.rs
 recursive-include live/src *.rs
 recursive-include flow-core/src *.rs
 include examples/studio/registry.sql
+
+include connectors/Cargo.toml connectors/Cargo.lock
+recursive-include connectors/src *.rs
+include examples/connectors/*.json

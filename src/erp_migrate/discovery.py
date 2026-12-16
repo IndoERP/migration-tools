@@ -5,17 +5,24 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from contextlib import nullcontext
 from ipaddress import IPv6Address
 from pathlib import Path
+from threading import Timer
 
 import httpx
 
 from .local_http import local_client_options
+from .native_connectors import native_path
 from .sources.common import NAME, SourceError, service_url
 
 _LIMIT = 64 * 1024
+_STUDIO = "ERP_MIGRATION_STUDIO"
+_RESPONSE_LIMIT = 16 * 1024 * 1024
+_TIMEOUT = {"backup": 310, "rpc": 120, "postgres": 120}
+_FAILED = "Studio discovery failed. Check the connection, format and read permissions."
 _MODEL = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*(?:\.[a-zA-Z_][a-zA-Z_0-9]*)*")
 _MODULE_WARNING = "Installed modules unavailable. Check registry read permissions."
 _ALLOWED_WARNINGS = {
@@ -102,7 +109,19 @@ def _endpoint(address, port):
     return host, int(port)
 
 
-def _postgres(request, model):
+def _postgres_endpoint(request):
+    try:
+        endpoint = _endpoint(request["address"], request.get("port", ""))
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", request["database"]):
+            raise ValueError()
+        return endpoint
+    except ValueError:
+        raise _Invalid(
+            "Use a PostgreSQL host or socket, port and database name."
+        ) from None
+
+
+def _postgres(request, model, endpoint):
     from psycopg import Error, IsolationLevel, connect
     from psycopg.rows import dict_row
 
@@ -113,15 +132,7 @@ def _postgres(request, model):
         def _db(self):
             return nullcontext(db)
 
-    try:
-        host, port = _endpoint(request["address"], request.get("port", ""))
-        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", request["database"]):
-            raise ValueError()
-    except ValueError:
-        raise _Invalid(
-            "Use a PostgreSQL host or socket, port and database name."
-        ) from None
-
+    host, port = endpoint
     local = host.startswith("/") or host in {"localhost", "127.0.0.1", "::1"}
     try:
         with connect(
@@ -174,7 +185,7 @@ def _postgres(request, model):
     return _catalog(models, modules, metadata, warnings)
 
 
-def _rpc(request, model):
+def _rpc_endpoint(request):
     address = request["address"]
     if request.get("port") or any(c.isspace() or c in "\\?#" for c in address):
         raise _Invalid("Set the RPC port in the service URL.")
@@ -184,8 +195,10 @@ def _rpc(request, model):
         raise _Invalid(
             "Use HTTPS or a local HTTP service URL without credentials."
         ) from None
-    if not url.endswith("/jsonrpc"):
-        url += "/jsonrpc"
+    return url if url.endswith("/jsonrpc") else url + "/jsonrpc"
+
+
+def _rpc(request, model, url):
     db, password = request["database"], request["secret"]
     sequence = 0
 
@@ -267,7 +280,68 @@ def _rpc(request, model):
     return _catalog(models, modules, fields, warnings)
 
 
+def _native(path, raw, kind):
+    """Run only the operator-pinned binary. Never retry a failed inspection."""
+    if (
+        not os.path.isabs(path)
+        or not os.path.isfile(path)
+        or not os.access(path, os.X_OK)
+    ):
+        raise _Invalid(f"Set {_STUDIO} to an absolute executable path.")
+    # Studio may locate psql/pg_restore on PATH. Do not pass credentials,
+    # inherited libpq settings, proxy variables or runtime overrides.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"}
+    }
+    try:
+        with subprocess.Popen(
+            [path, "--discover-stdio"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            shell=False,
+        ) as child:
+            # Bound the whole exchange, including a stalled reader on stdin.
+            timer = Timer(_TIMEOUT[kind], child.kill)
+            timer.start()
+            try:
+                with child.stdin:
+                    child.stdin.write(raw)
+                body = child.stdout.read(_RESPONSE_LIMIT + 1)
+                if len(body) > _RESPONSE_LIMIT or child.wait() != 0:
+                    raise _Invalid(_FAILED)
+            finally:
+                timer.cancel()
+                if child.poll() is None:
+                    child.kill()
+        data = json.loads(body, object_pairs_hook=_unique)
+    except (OSError, ValueError, RecursionError):
+        raise _Invalid(_FAILED) from None
+    # Studio can return an error object even with a clean exit. Never forward
+    # diagnostic text, partial catalogs or additional payloads to the caller.
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"models", "modules", "fields", "warnings"}
+        or any(not isinstance(items, list) for items in data.values())
+        or any(not isinstance(w, str) for w in data["warnings"])
+        or any(
+            not isinstance(field, dict)
+            or not isinstance(field.get("required"), bool)
+            or not isinstance(field.get("relation"), str)
+            or not {"type", "name"} <= field.keys()
+            for field in data["fields"]
+        )
+    ):
+        raise _Invalid(_FAILED)
+    return data
+
+
 def discover(raw):
+    if isinstance(raw, str):
+        raw = raw.encode()
     if len(raw) > _LIMIT:
         raise _Invalid("Discovery request exceeds 64 KiB.")
     request = json.loads(raw, object_pairs_hook=_unique)
@@ -283,7 +357,26 @@ def discover(raw):
     if model:
         _technical(model, _MODEL)
     kind = request.get("kind")
-    if kind == "backup":
+    if kind in {"postgres", "rpc"}:
+        if not all(request.get(name) for name in ("database", "user", "secret")):
+            raise _Invalid("Provide an explicit database, user and secret.")
+        endpoint = (_postgres_endpoint if kind == "postgres" else _rpc_endpoint)(
+            request
+        )
+    elif kind != "backup":
+        raise _Invalid("Choose a supported source.")
+
+    studio = native_path(_STUDIO, "erp-migration-studio")
+    if studio is not None:
+        if kind == "backup":
+            # A previous connection's credentials are irrelevant to a dump.
+            raw = json.dumps(
+                {"kind": kind, "address": request["address"], "model": model},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode()
+        data = _native(studio, raw, kind)
+    elif kind == "backup":
         from .backup_inspect import inspect_backup
         from .mapping import MigrationError
 
@@ -293,12 +386,8 @@ def discover(raw):
             raise _Invalid(
                 "Cannot read backup metadata. Check the dump format, pg_restore and selected model."
             ) from None
-    elif kind in {"postgres", "rpc"}:
-        if not all(request.get(name) for name in ("database", "user", "secret")):
-            raise _Invalid("Provide an explicit database, user and secret.")
-        data = (_postgres if kind == "postgres" else _rpc)(request, model)
     else:
-        raise _Invalid("Choose a supported source.")
+        data = (_postgres if kind == "postgres" else _rpc)(request, model, endpoint)
     return _clean(data, model)
 
 

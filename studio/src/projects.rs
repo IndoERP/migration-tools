@@ -1,4 +1,6 @@
 //! The manifest owns workflow order. Each workflow remains a standalone job.
+mod reference;
+mod sources;
 use super::*;
 use erp_flow_core::project::{Project, WorkflowResult, run_project};
 use sha2::{Digest, Sha256};
@@ -11,6 +13,8 @@ pub(super) struct Projects {
     notice: Option<String>,
     run: Option<Batch>,
     demo: Option<TempDir>,
+    sources: Option<sources::Sources>,
+    references: bool,
 }
 
 struct Batch {
@@ -24,6 +28,7 @@ struct Batch {
 struct Board {
     file: PathBuf,
     project: Project,
+    catalog: Option<reference::Catalog>,
     rows: Vec<Workflow>,
     selected: usize,
     query: String,
@@ -93,6 +98,7 @@ impl Board {
     fn open(file: PathBuf) -> Result<Self, String> {
         let project = Project::load(&file)?;
         let mut board = Self {
+            catalog: reference::Catalog::load(&file)?,
             file,
             project,
             rows: vec![],
@@ -193,6 +199,15 @@ impl Projects {
         }
         hub
     }
+    pub(super) fn open_file(&mut self, file: PathBuf) {
+        self.visible = true;
+        self.current = None;
+        match Board::open(file) {
+            Ok(b) => self.current = Some(b),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     pub(super) fn is_demo(&self, path: &Path) -> bool {
         self.demo
             .as_ref()
@@ -221,7 +236,7 @@ impl Projects {
         self.current.as_ref().map(|b| b.file.as_path())
     }
     pub(super) fn busy(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.sources.as_ref().is_some_and(sources::Sources::busy)
     }
     pub(super) fn saved(&mut self, path: &Path) {
         if let Some(b) = &mut self.current
@@ -347,6 +362,7 @@ enum Action {
     New,
     Move(Option<usize>),
     Edit(Option<u32>),
+    Map(u32),
     Run(bool, bool),
     Back,
 }
@@ -463,6 +479,12 @@ impl Studio {
                             board.reorder(dest)?;
                         }
                     }
+                    Action::Map(id)=>{
+                        self.project_action(Action::Edit(Some(id)))?;
+                        if !self.projects.visible && let Some(index)=self.job.nodes.iter().position(|n|n.id==id && n.kind=="module"){
+                            self.edit_mapping(index);
+                        }
+                    }
                     Action::Edit(step) => {
                         let path = board.project.resolve(&board.file, board.selected)?;
                         if !(self.dirty && self.path.as_ref() == Some(&path)) && !self.open(path) {
@@ -488,7 +510,7 @@ impl Studio {
         hub.poll(ui.ctx());
         let mut action = None;
         let busy = hub.busy();
-        if !busy && self.panel.is_none() {
+        if !busy && self.panel.is_none() && hub.sources.is_none() && !hub.references {
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O)) {
                 self.open_path = Some(String::new());
                 hub.visible = false;
@@ -515,7 +537,9 @@ impl Studio {
                     workspace::mark(ui);
                     ui.label(RichText::new("Migration Studio").font(heading(16.)));
                     ui.separator();
-                    caption(ui, "PROJECTS");
+                    if ui.available_width() > 1050. {
+                        caption(ui, "PROJECTS");
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_enabled_ui(!busy, |ui| {
                             if tool(ui, "folder", "Open Project", true).clicked() {
@@ -523,6 +547,28 @@ impl Studio {
                             }
                             if tool(ui, "new", "New Project", false).clicked() {
                                 action = Some(Action::Create);
+                            }
+                            if let Some(b) = hub.current.as_mut()
+                                && tool(ui, "map", "Mappings", false)
+                                    .on_hover_text("Search the local mapping catalog")
+                                    .clicked()
+                            {
+                                b.catalog
+                                    .get_or_insert_with(Default::default)
+                                    .index(&b.file, &b.project);
+                                hub.references = true;
+                            }
+                            if !demo
+                                && hub.current.is_some()
+                                && ui
+                                    .add_enabled_ui(!self.dirty, |ui| {
+                                        tool(ui, "database", "Sources", false)
+                                    })
+                                    .inner
+                                    .on_hover_text("Read a source into a new CSV")
+                                    .clicked()
+                            {
+                                hub.sources = Some(sources::Sources::default());
                             }
                             if tool(ui, "agents", "MCP", false)
                                 .on_hover_text("Connect a read-only agent to this project")
@@ -596,7 +642,7 @@ impl Studio {
                     caption(ui, if demo { "EXAMPLE PROJECT" } else { "MIGRATION PROJECT" });
                     ui.add(Label::new(RichText::new(&b.project.name).font(heading(23.))).truncate())
                         .on_hover_text(b.file.display().to_string());
-                    ui.colored_label(DIM, format!("{count} workflows     /     {steps} steps     /     {problems} need review"));
+                    ui.colored_label(DIM, format!("{count} workflows     /     {steps} steps     /     {problems} invalid workflows"));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!self.dirty && count > 0 && problems == 0, |ui| {
@@ -673,6 +719,26 @@ impl Studio {
                 });
             });
         });
+        if let Some(b) = hub.current.as_mut() {
+            let mut edit = None;
+            if hub.references
+                && b.catalog
+                    .as_mut()
+                    .is_none_or(|c| c.show(ui.ctx(), &mut edit))
+            {
+                hub.references = false;
+                if let Some((i, id)) = edit {
+                    b.selected = i;
+                    b.query.clear();
+                    action = Some(Action::Map(id));
+                }
+            }
+            if let Some(source) = &mut hub.sources
+                && source.show(ui.ctx(), b)
+            {
+                hub.sources = None;
+            }
+        }
         if let Some(a) = action
             && let Err(msg) = self.project_action(a)
         {
@@ -839,6 +905,10 @@ fn details(ui: &mut Ui, b: &Board, height: f32, action: &mut Option<Action>) {
         .id_salt(("steps", b.selected))
         .max_height(height - 145.)
         .show(ui, |ui| {
+            if let Some(note) = b.catalog.as_ref().and_then(|c| c.note(path)) {
+                ui.colored_label(GOLD, note);
+                ui.add_space(8.);
+            }
             let width = ui.available_width() - 10.;
             for (n, (id, kind, name)) in row.steps.iter().enumerate() {
                 let (_, title, tint, _, _) = spec(kind);
@@ -1019,6 +1089,14 @@ mod tests {
             let ctx = Context::default();
             theme(&ctx);
             let mut s = Studio::new();
+            let dir = demo_project().unwrap();
+            let manifest = dir.path().join("demo.studio.json");
+            fs::write(
+                manifest.with_extension("catalog.json"),
+                r#"{"version":1,"entries":[],"notes":{}}"#,
+            )
+            .unwrap();
+            s.projects.open_file(manifest);
             let screen = Rect::from_min_size(Pos2::ZERO, size);
             let mut render = |events| {
                 let output = ctx.run_ui(
@@ -1049,6 +1127,8 @@ mod tests {
             for label in [
                 "Open Project",
                 "New Project",
+                "Sources",
+                "Mappings",
                 "Validate all",
                 "Export all",
                 "Resume",

@@ -1,0 +1,32 @@
+[package]
+name = "erp-migration-connectors"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "erp-migration-connect"
+path = "src/main.rs"
+
+[dependencies]
+erp-flow-core = { path = "../flow-core" }
+base64 = "0.22"
+csv = "1.4"
+chrono = {version="0.4", default-features=false, features=["std"]}
+encoding_rs = "0.8"
+encoding_rs_io = "0.1"
+httpdate = "1"
+native-tls = "0.2"
+percent-encoding = "2"
+postgres = { version = "0.19", features = ["with-serde_json-1"] }
+postgres-native-tls = "0.5"
+quick-xml = "0.42"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+ureq = { version = "3", features = ["json","cookies"] }
+url = "2"
+zip = {version="4",default-features=false,features=["deflate"]}

@@ -408,7 +408,7 @@ impl Editor {
                 icon(ui, "key", GOLD);
                 ui.colored_label(
                     GOLD,
-                    "Map a required source key to external_id or id without a fallback.",
+                    "CSV review only. To prepare an ERP import, map a required column to external_id or id without a fallback.",
                 );
             } else {
                 icon(ui, "check", MINT);

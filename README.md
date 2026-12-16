@@ -1,6 +1,6 @@
 # ERPForAll migration tools
 
-Migration Studio, its built-in read-only MCP server and the streaming CSV runner are native Rust applications. The separate Python migration engine moves data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. The load plan defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
+Migration Studio, its built-in read-only MCP server, [data connectors](docs/native-connectors.md) and the streaming CSV runner are native Rust applications. The separate Python migration engine moves data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. The load plan defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
 
 ## Design a migration
 
@@ -11,7 +11,7 @@ cargo install --locked --path studio
 erp-migration-studio
 ```
 
-The desktop app and headless runner execute locally in Rust. The Python project bridge and shared engine handle source adapters, company scope, checkpointing and reviewed ERP writes. Validate relationships, access and workflows against the target before applying a project.
+The desktop app and headless runner execute locally in Rust. Studio can extract a new snapshot from a trusted request. Existing Python plans can use the same native connectors for source reads and authorized target calls while retaining their business rules and checkpoints. Validate relationships, access and workflows against the target before applying a project.
 
 ## Watch a run
 

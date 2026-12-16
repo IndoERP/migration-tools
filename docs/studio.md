@@ -22,6 +22,14 @@ erp-migration-run --project demo.studio.json --write
 erp-migration-run --project demo.studio.json --write --resume
 ```
 
+## Continue a saved migration
+
+Open a specific project with `erp-migration-studio --project /absolute/path/to/example.studio.json`. For a persistent startup preference, save the absolute file path as a JSON string in `~/.config/erp-migration-studio/startup.json`. Explicit project arguments take precedence. Opening a project never starts a run.
+
+Use **Sources** to [extract a new private snapshot](native-connectors.md) and add an editable workflow. **Mappings** indexes the saved field rules. Search for a model or workflow, then choose **Edit** on a field to open the corresponding module mapper. Save changes before reopening the catalog.
+
+An optional sibling `example.studio.catalog.json` provides local notes and historical references. Use version 1, a `notes` object keyed by relative workflow path and an `entries` array. Each entry supplies strings for `scope`, `source`, `target` and `mapping`, with an optional unsigned `rows` count. Keep the file below 4 MiB and 20,000 references. Counts can overlap across snapshots. Keep environment-specific identifiers and secrets out of the catalog. Studio never executes entries and the MCP server does not load them. Workflow validation checks local data and graph structure. Inspect operator notes separately for business holds and outstanding QA.
+
 ## Connect an agent
 
 Use **MCP** on the board for the saved project or on the canvas for just one saved workflow. Choose **Copy configuration** and add the entry to a trusted local client. The entry contains private absolute paths. The client starts the same Studio executable over stdio with no GUI or listening port.
@@ -43,7 +51,7 @@ Use **MCP** on the board for the saved project or on the canvas for just one sav
 | `studio_validate` | `{"workflow": 1}` | Check the first workflow and stop on the first error |
 | `studio_audit` | `{"workflow": 2}` | Count accepted, filtered and rejected records for the second workflow and return up to 20 issue locations |
 
-For a single job all three tools take `{}`. Only connect reviewed workflows. The server pins the saved definitions at startup, reads the current CSVs on each scan and supports cancellation. Restart the client after editing the project or mapping. A project session accepts 1–64 valid workflows and at most 4 MiB of job JSON in total. For larger projects select individual jobs. The client cannot submit paths, publish files, connect to an ERP or run arbitrary commands. Technical target names, counts and row positions may still be sensitive.
+For a single job all three tools take `{}`. Only connect reviewed workflows. The server pins the saved definitions at startup, reads the current CSVs on each scan and supports cancellation. Restart the client after editing the project or mapping. A project session accepts 1–128 valid workflows and at most 4 MiB of job JSON in total. For larger projects select individual jobs. The client cannot submit paths, publish files, connect to an ERP or run arbitrary commands. Technical target names, counts and row positions may still be sensitive.
 
 ## Work on the canvas
 

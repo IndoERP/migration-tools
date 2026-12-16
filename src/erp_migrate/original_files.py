@@ -13,6 +13,7 @@ import httpx
 
 from .local_http import local_client_options, loopback_address
 from .mapping import MigrationError, checkpoint_binding, digest, load_project
+from .native_connectors import executable, original_file
 from .state import State
 
 RECEIPT = "hr.expense.history.receipt"
@@ -297,6 +298,7 @@ def restore(project, selected_company=None, *, verify_only=False):
     target = config["target"]
     manifest = project.parent / options["manifest"]
     root = (project.parent / options["directory"]).resolve(strict=True)
+    connector = executable(MigrationError)
     binding = checkpoint_binding(config)
     state = State(
         project.parent / config.get("state_path", ".migration-tools/state.sqlite3"),
@@ -308,7 +310,7 @@ def restore(project, selected_company=None, *, verify_only=False):
         with (
             (nullcontext() if verify_only else state.exclusive()),
             manifest.open(encoding="utf-8") as stream,
-            browser(target, options) as (client, csrf),
+            (nullcontext((None, None)) if connector else browser(target, options)) as (client, csrf),
         ):
             if (
                 not verify_only
@@ -377,16 +379,32 @@ def restore(project, selected_company=None, *, verify_only=False):
                     "checksum": signature,
                     "payload": None,
                 }
-                attachment, already = verify_receipt(
-                    client,
-                    csrf,
-                    company,
-                    row,
-                    path,
-                    old,
-                    verify_only=verify_only,
-                    before_write=lambda r=record: state.note(r, "pending"),
-                )
+                if connector:
+                    previous = None
+                    if old and old["phase"] != "pending":
+                        previous = old["target_id"]
+                        if type(previous) is not int or previous < 1:
+                            raise MigrationError("Missing permanent attachment in checkpoint")
+                    # Confirmed originals can only be read back. Record any new
+                    # dispatch before handing a write capability to the child.
+                    key = None
+                    if not verify_only and previous is None:
+                        state.note(record, "pending")
+                        key = uuid4()
+                    attachment, already = original_file(
+                        connector, target, options, root, row, previous, key
+                    )
+                else:
+                    attachment, already = verify_receipt(
+                        client,
+                        csrf,
+                        company,
+                        row,
+                        path,
+                        old,
+                        verify_only=verify_only,
+                        before_write=lambda r=record: state.note(r, "pending"),
+                    )
                 if not verify_only:
                     state.note(record, "verified", attachment)
                 counts["verified"] += 1

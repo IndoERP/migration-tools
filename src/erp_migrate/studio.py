@@ -14,6 +14,7 @@ import yaml
 
 from . import mapping
 from .mapping import MigrationError
+from .native_connectors import csv_source
 from .sources import open_source
 from .sources.common import NAME, SourceError
 
@@ -191,10 +192,14 @@ def _csv_file(node, base):
 def _check_company(steps, base, entity):
     """Trace the original company column through the job without reading data rows."""
     source = _csv_file(steps[0], base)
-    with (base / source["path"]).open(encoding="utf-8-sig", newline="") as stream:
-        headers = next(
-            csv.reader(stream, delimiter=source["delimiter"], strict=True), []
-        )
+    path = base / source["path"]
+    if reader := csv_source(path, source["delimiter"]):
+        headers = list(reader.discover("csv"))
+    else:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            headers = next(
+                csv.reader(stream, delimiter=source["delimiter"], strict=True), []
+            )
     if (
         not headers
         or any(not h.strip() for h in headers)

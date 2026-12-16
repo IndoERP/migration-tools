@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from .local_http import direct_url, loopback_address
 from .mapping import MigrationError
+from .native_connectors import executable, target_call
 
 
 class RequestTooLarge(MigrationError):
@@ -44,6 +45,7 @@ def empty_relation_defaults(raw):
 
 class Target:
     def __init__(self, config):
+        self.native_connector = executable(MigrationError)
         self.url = config.get("url", "").rstrip("/")
         url = urlsplit(self.url)
         if (
@@ -60,9 +62,18 @@ class Target:
             url.scheme == "http" and loopback_address(url.hostname) is not None
         ):
             raise MigrationError("Use HTTPS for a remote target")
-        self.token = os.environ.get(config.get("token_env", ""), "")
-        if not self.token:
+        if not os.environ.get(config.get("token_env", "")):
             raise MigrationError("Missing target token environment variable")
+        self.preserve_project_stages = config.get("preserve_project_stages", False)
+        if not isinstance(self.preserve_project_stages, bool):
+            raise MigrationError("target.preserve_project_stages must be a boolean")
+        self._project_stages_checked = False
+        self.metadata = {}
+        self.empty_defaults = empty_relation_defaults(config.get("empty_relation_defaults", {}))
+        if self.native_connector:
+            self.native_config = dict(config)
+            return
+        self.token = os.environ[config["token_env"]]
         self.database = config.get("database")
         self.direct_url = direct_url(self.url)
         self.host = url.netloc if self.direct_url else None
@@ -70,18 +81,31 @@ class Target:
         if self.direct_url:
             handlers.append(urllib.request.ProxyHandler({}))
         self.transport = urllib.request.build_opener(*handlers)
-        self.preserve_project_stages = config.get("preserve_project_stages", False)
-        if not isinstance(self.preserve_project_stages, bool):
-            raise MigrationError("target.preserve_project_stages must be a boolean")
-        self._project_stages_checked = False
-        self.metadata = {}
-        self.empty_defaults = empty_relation_defaults(config.get("empty_relation_defaults", {}))
 
     def call(self, company, model, method, body, key=None, *, assembling_journal=False):
         if not re.fullmatch(r"[a-zA-Z0-9_.]+", model) or not re.fullmatch(
             r"[a-zA-Z][a-zA-Z0-9_]*", method
         ):
             raise MigrationError("Invalid target RPC name")
+        read_only = (model, method) == (
+            "ir.config.setting",
+            "erp_read_values",
+        ) or method in {
+            "read",
+            "search",
+            "search_read",
+            "fields_get",
+            "erp_impex_rights",
+            "search_count",
+            "default_get",
+        }
+        if self.native_connector:
+            if not read_only and not key:
+                raise MigrationError("Native target writes require an idempotency key")
+            return target_call(
+                self.native_connector, self.native_config, company, model, method, body,
+                key, assembling_journal, write=not read_only,
+            )
         headers = {
             "Authorization": "Bearer " + self.token,
             "Content-Type": "application/json",
@@ -138,17 +162,6 @@ class Target:
         request = urllib.request.Request(
             f"{self.direct_url or self.url}/erp/json/2/{model}/{method}", payload, headers
         )
-        read_only = (model, method) == (
-            "ir.config.setting",
-            "erp_read_values",
-        ) or method in {
-            "read",
-            "search_read",
-            "fields_get",
-            "erp_impex_rights",
-            "search_count",
-            "default_get",
-        }
         for attempt in range(6):
             try:
                 with self.transport.open(request, timeout=60) as response:

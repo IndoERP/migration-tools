@@ -3,7 +3,7 @@
 mod lookup;
 mod mapping;
 pub mod project;
-mod strict_csv;
+pub mod strict_csv;
 use csv::{ReaderBuilder, StringRecord, WriterBuilder};
 use mapping::Projection;
 pub use mapping::{Field, Mapping};

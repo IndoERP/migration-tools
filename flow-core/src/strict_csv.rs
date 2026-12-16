@@ -1,5 +1,6 @@
 //! The CSV parser deliberately accepts malformed quotes. Check framing before
 //! forwarding each input buffer so a broken quote cannot swallow the file.
+//! Apply the same record limits to snapshots as the CSV encoder writes them.
 use memchr::{memchr_iter, memrchr2};
 use std::io::{self, Read};
 
@@ -14,7 +15,7 @@ enum State {
     Closing,
 }
 
-pub(crate) struct Checked<R> {
+pub struct Checked<R> {
     inner: R,
     delimiter: u8,
     state: State,
@@ -28,7 +29,7 @@ fn invalid() -> io::Error {
 }
 
 impl<R> Checked<R> {
-    pub(crate) fn new(inner: R, delimiter: u8) -> Self {
+    pub fn new(inner: R, delimiter: u8) -> Self {
         Self {
             inner,
             delimiter,
@@ -130,5 +131,39 @@ impl<R: Read> Read for Checked<R> {
             self.check(bytes)?;
         }
         Ok(n)
+    }
+}
+
+// Use with a CSV encoder and a temporary file. As with the reader, discard
+// the stream on error. Limits apply to the actual escaped UTF-8 bytes.
+impl<W: io::Write> io::Write for Checked<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.check(buf)?;
+        self.inner.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn snapshot_limits_follow_records_across_buffers() {
+        let mut output = Checked::new(Vec::new(), b',');
+        output.write_all(b"key,value\n1,\"a\n").unwrap();
+        output.write_all(b"b,c\"\n").unwrap();
+        output.write_all(&vec![b','; MAX_FIELDS - 1]).unwrap();
+        assert!(output.write_all(b",").is_err());
+        let mut rows = Vec::new();
+        Checked::new(&output.into_inner()[..], b',')
+            .read_to_end(&mut rows)
+            .unwrap();
+        assert!(rows.starts_with(b"key,value\n1,\"a\nb,c\"\n"));
     }
 }
