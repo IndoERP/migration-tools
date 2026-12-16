@@ -70,13 +70,18 @@ class Target:
         self._project_stages_checked = False
         self.metadata = {}
         self.empty_defaults = empty_relation_defaults(config.get("empty_relation_defaults", {}))
-        if self.native_connector:
-            self.native_config = dict(config)
-            return
         self.token = os.environ[config["token_env"]]
         self.database = config.get("database")
         self.direct_url = direct_url(self.url)
         self.host = url.netloc if self.direct_url else None
+        if self.native_connector:
+            self.native_config = {
+                "url": self.url,
+                "preserve_project_stages": self.preserve_project_stages,
+                "empty_relation_defaults": config.get("empty_relation_defaults", {}),
+            }
+            self.transport = None
+            return
         handlers = [NoRedirect()]
         if self.direct_url:
             handlers.append(urllib.request.ProxyHandler({}))
@@ -99,12 +104,17 @@ class Target:
             "search_count",
             "default_get",
         }
-        if self.native_connector:
+        # An explicitly injected operator session may point at a different
+        # destination. Never send its requests through the default connection.
+        if self.native_connector and self.transport is None:
             if not read_only and not key:
                 raise MigrationError("Native target writes require an idempotency key")
+            if self.url != self.native_config["url"]:
+                raise MigrationError("Create a new target when changing the endpoint")
             return target_call(
-                self.native_connector, self.native_config, company, model, method, body,
-                key, assembling_journal, write=not read_only,
+                self.native_connector, {**self.native_config, "database": self.database},
+                company, model, method, body, key, assembling_journal,
+                write=not read_only, token=self.token,
             )
         headers = {
             "Authorization": "Bearer " + self.token,

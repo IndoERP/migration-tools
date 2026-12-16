@@ -43,3 +43,5 @@ export ERP_MIGRATION_STUDIO="$(command -v erp-migration-studio)"
 ```
 
 The first setting selects Rust for sources, opening input, Studio CSV header checks, target JSON-2 calls and original receipt transport. The second selects Studio for metadata inspection through PostgreSQL, JSON-RPC or a backup. The old Python adapters remain available to installations without either a configured executable or a companion in the virtual environment. Invalid pins, failed native calls and incomplete streams stop the operation. The bridge never retries through a different adapter. Legacy plan orchestration, business rules and checkpoint management still run in Python.
+
+Use a separate target instance per endpoint and database. The bridge passes the instance credential through the child environment. Operators that explicitly inject their own transport keep that session for every call, including failures. They must verify its destination independently. Native mode does not provide a Python HTTP opener for scripts that call it directly.

@@ -235,11 +235,35 @@ def test_native_studio_headers_preserve_company_lineage(tmp_path, monkeypatch, n
         studio._check_company(steps, tmp_path, {"company_field": "company"})
 
 
+def test_explicit_session_takes_precedence_over_default_endpoint(connector):
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    target = Target({
+        "url": "http://127.0.0.1:1", "database": "demo", "token_env": "ERP_TOKEN_TEST",
+    })
+    assert target.database == "demo"
+    target.transport = Mock()
+    target.transport.open.return_value = BytesIO(b'[{"id": 77}]')
+    assert target.call(4, "res.partner", "read", {"ids": [77]}) == [{"id": 77}]
+    target.transport.open.assert_called_once()
+    target.transport.open.side_effect = TimeoutError()
+    with pytest.raises(MigrationError):
+        target.call(4, "res.partner", "create", {"vals_list": []}, uuid4())
+
+
 def test_real_native_target_on_loopback(native, monkeypatch):
+    import os
+
     requests = []
+    scope_ok = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            scope_ok.append(
+                self.headers.get("Authorization") == "Bearer synthetic-instance"
+                and self.headers.get("X-ERP-Database") == "demo"
+            )
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Idempotency-Key"), body))
             response = b'{"ids":[15]}' if len(requests) == 1 else b"redacted"
@@ -252,6 +276,7 @@ def test_real_native_target_on_loopback(native, monkeypatch):
             pass
 
     monkeypatch.setenv("ERP_TOKEN_TEST", "synthetic-token")
+    monkeypatch.setenv("ERP_MIGRATION_TARGET_TOKEN", "parent")
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -262,6 +287,8 @@ def test_real_native_target_on_loopback(native, monkeypatch):
                     "token_env": "ERP_TOKEN_TEST",
                 }
             )
+            target.database = "demo"
+            target.token = "synthetic-instance"
             key = uuid4()
             assert target.load(
                 4, "res.partner", ["name"], [["demo.one", "Example"]], key
@@ -274,6 +301,8 @@ def test_real_native_target_on_loopback(native, monkeypatch):
             server.shutdown()
             thread.join()
     assert len(requests) == 2
+    assert scope_ok == [True, True]
+    assert os.environ["ERP_MIGRATION_TARGET_TOKEN"] == "parent"
     assert requests[0][:2] == ("/erp/json/2/res.partner/load", str(key))
     assert requests[0][2]["context"] == {
         "allowed_company_ids": [4],

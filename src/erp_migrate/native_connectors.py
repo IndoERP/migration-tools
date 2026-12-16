@@ -42,7 +42,7 @@ def executable(error):
     return path
 
 
-def _stream(path, request, *, write=False):
+def _stream(path, request, *, write=False, env=None):
     """A valid final count AND a clean exit are required, even after the last row."""
     target = request["config"]["type"] == "erpforall"
     error = MigrationError if target else SourceError
@@ -54,6 +54,7 @@ def _stream(path, request, *, write=False):
         proc = subprocess.Popen(
             args,
             shell=False,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -118,8 +119,8 @@ def _stream(path, request, *, write=False):
         proc.wait()
 
 
-def _one(path, request, *, write=False):
-    stream = _stream(path, request, write=write)
+def _one(path, request, *, write=False, env=None):
+    stream = _stream(path, request, write=write, env=env)
     missing = object()
     try:
         result = next(stream, missing)
@@ -136,12 +137,17 @@ def _one(path, request, *, write=False):
 
 
 def target_call(
-    path, config, company, model, method, body, key, assembling_journal, *, write
+    path, config, company, model, method, body, key, assembling_journal, *, write, token
 ):
+    # Operators can select credentials per target instance. Do not put them
+    # on the command line, in the JSON request or in the parent environment.
+    if not isinstance(token, str) or not token or "\0" in token:
+        raise MigrationError("Missing or invalid target credential")
+    name = "ERP_MIGRATION_TARGET_TOKEN"
     return _one(
         path,
         {
-            "config": {**config, "type": "erpforall"},
+            "config": {**config, "type": "erpforall", "token_env": name},
             "operation": "call",
             "entity": model,
             "field": method,
@@ -151,6 +157,7 @@ def target_call(
             "assembling_journal": assembling_journal,
         },
         write=write,
+        env={**os.environ, name: token},
     )
 
 
