@@ -256,9 +256,7 @@ impl Delivery {
             return;
         }
         if op == Operation::Apply {
-            if self.confirm_operator != Some(op)
-                || self.apply_started
-                || verifier.target(index).is_none()
+            if self.confirm_operator != Some(op) || self.apply_started || !verifier.can_apply(index)
             {
                 return;
             }

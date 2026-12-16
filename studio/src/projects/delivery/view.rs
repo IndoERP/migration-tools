@@ -455,7 +455,11 @@ impl Delivery {
         let setup = self.setup.as_ref()?;
         let enabled =
             enabled && !self.running() && self.confirm_operator != Some(Operation::Rehearse);
-        let confirming = self.confirm_operator == Some(Operation::Apply);
+        let writable = setup
+            .verifier
+            .as_ref()
+            .is_none_or(|v| v.can_apply(setup.index));
+        let confirming = writable && self.confirm_operator == Some(Operation::Apply);
         let shortcut = |ui: &mut Ui, key| {
             ui.is_enabled()
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, key))
@@ -463,7 +467,7 @@ impl Delivery {
         let mut run = None;
         let panel = frame().corner_radius(8).stroke(Stroke::new(1., if confirming { GOLD } else { LINE })).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            caption(ui, "LIVE DESTINATION");
+            caption(ui, if writable && !self.apply_started { "LIVE DESTINATION" } else { "DESTINATION    /    READ ONLY" });
             ui.label(RichText::new(name).font(heading(16.)).color(GOLD));
             ui.label(format!("Workflow {:02}   ·   {}", setup.index + 1, setup.titles[setup.index]));
             if confirming {
@@ -485,7 +489,7 @@ impl Delivery {
                         .on_hover_text("Read only (Ctrl/Cmd+Shift+Y)").clicked() || shortcut(ui, Key::Y) {
                         run = Some(Operation::Verify);
                     }
-                    if !self.apply_started && (tool(ui, "cloud", "Review live write", false)
+                    if writable && !self.apply_started && (tool(ui, "cloud", "Review live write", false)
                         .on_hover_text("Review destination and workflow (Ctrl/Cmd+Shift+A)").clicked() || shortcut(ui, Key::A)) {
                         self.confirm_operator = Some(Operation::Apply);
                     }
@@ -531,6 +535,27 @@ impl Delivery {
                     || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B))
                 {
                     self.start(Action::Review(true));
+                }
+                if self
+                    .setup
+                    .as_ref()
+                    .and_then(|s| s.verifier.as_ref())
+                    .is_some_and(|v| v.service_checks)
+                    && (tool(ui, "clock", "Service history", false)
+                        .on_hover_text(
+                            "Verify ticket and service hour evidence offline (Ctrl/Cmd+Shift+H)",
+                        )
+                        .clicked()
+                        || ui.input_mut(|i| {
+                            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H)
+                        }))
+                {
+                    let file = file.to_owned();
+                    self.spawn(None, move |_, _| {
+                        let verifier =
+                            reviewer::Reviewer::load(&file).ok_or("No registered verifier.")?;
+                        Ok((verifier.service()?, None))
+                    });
                 }
                 if tool(ui, "shield", "Migration status", false)
                     .on_hover_text(

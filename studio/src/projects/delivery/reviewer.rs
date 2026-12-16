@@ -17,6 +17,10 @@ pub(super) struct Reviewer {
     #[serde(default)]
     delivery_workflows: Vec<usize>,
     delivery_target: Option<String>,
+    #[serde(default)]
+    verification_workflows: Vec<usize>,
+    #[serde(default)]
+    pub(super) service_checks: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,48 @@ struct Pause {
     tickets_verified: u64,
     expenses_verified: u64,
     verified_at: String,
+}
+
+fn service_summary(tickets: &[u8], hours: &[u8]) -> Result<String, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Tickets {
+        status: String,
+        tickets: u64,
+        messages: u64,
+        files: u64,
+        work: u64,
+        grants: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Hours {
+        status: String,
+        lanes: u64,
+        cases: u64,
+        rows: u64,
+    }
+    let t: Tickets = serde_json::from_slice(tickets).map_err(|_| FAIL)?;
+    let h: Hours = serde_json::from_slice(hours).map_err(|_| FAIL)?;
+    if t.status != "reviewed"
+        || h.status != "verified"
+        || t.tickets == 0
+        || h.cases == 0
+        || h.lanes == 0
+    {
+        return Err(FAIL.into());
+    }
+    Ok(format!(
+        "Ticket evidence    ·    {} tickets    ·    {} messages    ·    {} files    ·    {} work records    ·    {} grants\nService hours    ·    {} cases    ·    {} entries across {} archives    ·    Read only",
+        num(t.tickets),
+        num(t.messages),
+        num(t.files),
+        num(t.work),
+        num(t.grants),
+        num(h.cases),
+        num(h.rows),
+        num(h.lanes)
+    ))
 }
 
 fn pause_summary(bytes: &[u8]) -> Result<String, String> {
@@ -115,7 +161,8 @@ impl Reviewer {
 
     pub(super) fn target(&self, index: usize) -> Option<&str> {
         self.delivery_target.as_deref().filter(|name| {
-            self.delivery_workflows.contains(&(index + 1))
+            (self.delivery_workflows.contains(&(index + 1))
+                || self.verification_workflows.contains(&(index + 1)))
                 && !name.is_empty()
                 && *name == name.trim()
                 && name.len() <= 96
@@ -123,6 +170,11 @@ impl Reviewer {
         })
     }
 
+    pub(super) fn can_apply(&self, index: usize) -> bool {
+        self.target(index).is_some()
+            && self.delivery_workflows.contains(&(index + 1))
+            && !self.verification_workflows.contains(&(index + 1))
+    }
     pub(super) fn operate(
         &self,
         index: usize,
@@ -131,7 +183,9 @@ impl Reviewer {
         cancel: &AtomicBool,
     ) -> Result<String, String> {
         // Bind the confirmation to the exact registration shown to the operator.
-        let permitted = if operation.live() {
+        let permitted = if operation == Operation::Apply {
+            self.can_apply(index)
+        } else if operation.live() {
             self.target(index).is_some()
         } else {
             self.permits(index)
@@ -204,9 +258,9 @@ impl Reviewer {
             .stdin(Stdio::null());
         Ok(cmd)
     }
-    pub(super) fn status(&self) -> Result<String, String> {
+    fn snapshot(&self, action: &str) -> Result<Vec<u8>, String> {
         self.check()?;
-        let mut child = self.command("status")?.spawn().map_err(|_| FAIL)?;
+        let mut child = self.command(action)?.spawn().map_err(|_| FAIL)?;
         let mut bytes = Vec::new();
         let read = child
             .stdout
@@ -218,7 +272,19 @@ impl Reviewer {
         if !result.success() || read.is_err() || bytes.len() > 4096 {
             return Err(FAIL.into());
         }
-        pause_summary(&bytes)
+        Ok(bytes)
+    }
+    pub(super) fn status(&self) -> Result<String, String> {
+        pause_summary(&self.snapshot("status")?)
+    }
+    pub(super) fn service(&self) -> Result<String, String> {
+        if !self.service_checks || Self::load(&self.project).as_ref() != Some(self) {
+            return Err(FAIL.into());
+        }
+        service_summary(
+            &self.snapshot("ticket-cases")?,
+            &self.snapshot("ticket-hours")?,
+        )
     }
     fn review(&self, index: usize, live: &Live) -> Result<Report, String> {
         let mut child = self
@@ -417,6 +483,11 @@ mod tests {
         assert!(r.target(0).is_none());
         assert!(!r.permits(1));
         assert_eq!(r.target(1), Some("Demo ERP"));
+        assert!(r.can_apply(1));
+        r.verification_workflows = vec![2, 3];
+        assert!(!r.can_apply(1));
+        assert!(!r.can_apply(2));
+        assert_eq!(r.target(2), Some("Demo ERP"));
         assert_eq!(Operation::Verify.command(), "verify-efa");
         assert_eq!(Operation::Apply.command(), "apply-efa");
     }
@@ -470,5 +541,20 @@ mod tests {
         let meter = Live::default();
         let result = operator_stream(&raw[..], Operation::Refresh, &meter).unwrap();
         assert!(result.contains("verified at destination") && result.contains("Read only"));
+    }
+    #[test]
+    fn archived_service_checks_must_both_pass() {
+        let cases =
+            br#"{"status":"reviewed","tickets":3,"messages":4,"files":1,"work":0,"grants":1}"#;
+        let hours = br#"{"status":"verified","lanes":1,"cases":2,"rows":5}"#;
+        assert!(service_summary(cases, hours).unwrap().contains("2 cases"));
+        assert!(
+            service_summary(
+                cases,
+                br#"{"status":"stopped","lanes":1,"cases":2,"rows":5}"#
+            )
+            .is_err()
+        );
+        assert!(service_summary(cases, b"{}").is_err());
     }
 }

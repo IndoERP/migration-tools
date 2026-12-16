@@ -95,6 +95,10 @@ Delivery from a review project is disabled by default. To enable it for approved
 2. **Confirm live write** (Ctrl/Cmd+Shift+Enter) invokes `apply-efa` once. The reviewer must recheck authorization, source, destination, application version and the matching QA receipt. It must record the attempt before any mutation and reject duplicate attempts. Keep Studio open until read-back and reconciliation finish.
 3. **Verify destination** (Ctrl/Cmd+Shift+Y) invokes `verify-efa` independently. It must only read data. Both commands take the project path and zero-based workflow index. Both require a successful exit and a complete `receipt` event. Treat a missing receipt as unconfirmed. Inspect the operator journal before taking further action.
 
+After a successful delivery, remove the workflow from `delivery_workflows` and register it in `verification_workflows` to retain read-back access without the write button. Verification takes priority if both lists contain a workflow. Remove the local rehearsal registration too when a one-use QA receipt is already sealed.
+
+A reviewer that implements both `ticket-cases` and `ticket-hours` can opt in with `"service_checks": true`. **Service history** checks archived ticket conversations, files, access grants and service-hour statements. Only aggregate counts are shown. The two archives can cover different populations and must be checked independently.
+
 ## Offline report checks
 
 In **ERP delivery**, choose **Check report** and open a single JSON file of up to 64 MiB. Keep it private. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.
@@ -102,6 +106,7 @@ In **ERP delivery**, choose **Check report** and open a single JSON file of up t
 The command `erp-migration-connect --check-report FILE` runs the same offline check and prints a JSON summary. A failed comparison exits with a nonzero status. This command does not accept write flags.
 
 - [Installments](native-installments.md) checks payment schedules and the receipt for an issued document.
+- [Legacy units](native-legacy-units.md) checks parent units, shared external IDs and additional units on product variants.
 - [Stock planning](native-stock-plan.md) checks move order, lots, returns and recovery from partial delivery.
 - [Recognition](native-recognition.md) checks deferred revenue and expense schedules against recorded evidence.
 - For a [quotation](native-quote-identity.md), use `quote_identity` to verify the staged header, line membership and which external ID resolves to the order.
