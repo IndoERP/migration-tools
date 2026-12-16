@@ -81,11 +81,19 @@ A historical namespace, snapshot or generation change invalidates the QA receipt
 
 In the project, press Ctrl/Cmd+J or K to select the next or previous workflow in the filtered order. Ctrl/Cmd+D opens **ERP delivery**. Ctrl/Cmd+B checks all saved evidence offline. See [checkpoint checks](native-checkpoints.md) for ledger and cutover coverage.
 
-An operator can opt specific review workflows into a local rehearsal. Only install a trusted reviewer. In the private, owner-only file `~/.config/erp-migration-studio/reviewer.json`, set `project` and `executable` to absolute paths, `sha256` to the executable digest and `local_qa_workflows` to a list of one-based workflow numbers. Omitting the list keeps all review workflows offline. A project cannot register an executable. The reviewer must independently pin the selected workflow, its inputs, the source and the disposable environment.
+An operator can opt specific review workflows into a local rehearsal. Only install a trusted reviewer. In the private, owner-only file `~/.config/erp-migration-studio/reviewer.json`, set `project` and `executable` to absolute paths, `sha256` to the executable digest and `local_qa_workflows` to a list of one-based workflow numbers. Omit this list to disable rehearsals. A project cannot register an executable. The reviewer must independently pin the selected workflow, its inputs, the source and the disposable environment.
 
 1. **Check live data** (Ctrl/Cmd+L) calls `refresh` with the project path and zero-based workflow index. It may read live systems. Confirm the scope and number of eligible records.
 2. **Run local QA** (Ctrl/Cmd+R) opens a separate confirmation. Escape cancels. **Confirm local QA** (Ctrl/Cmd+Enter) calls `rehearse` for that selection. Keep Studio open while the reviewer creates, tests and removes its private local copy. The copy counter tracks compressed bytes transferred. The reviewer must keep background jobs and outbound mail disabled.
-3. Studio requires a successful process exit and a final progress event with a positive count, all candidates verified and none held. The final stage is `target` for a live check and `receipt` for a completed rehearsal. The latter must follow read-back and cleanup. If the process stops, inspect the private attempt record before any further action. This panel has no action to apply a rehearsal to a shared database.
+3. Studio requires a successful process exit and a final progress event with a positive count, all candidates verified and none held. A preview ends at `target`. A rehearsal ends at `receipt` after read-back and cleanup. A live check of an existing delivery may finish at `receipt` after read-back. If the process stops, inspect the private attempt record before any further action.
+
+## Registered destination
+
+Delivery from a review project is disabled by default. To enable it for approved workflows, register `delivery_target` (a short, unambiguous destination label) and `delivery_workflows` (one-based workflow numbers) in the same private reviewer file. These settings are independent of local QA. The destination and all permissions must be enforced by the trusted reviewer. Never take a URL or executable path from a workflow.
+
+1. Open **ERP delivery**. Use **Review live write** (Ctrl/Cmd+Shift+A) to check the selected workflow and target. Escape cancels.
+2. **Confirm live write** (Ctrl/Cmd+Shift+Enter) invokes `apply-efa` once. The reviewer must recheck authorization, source, destination, application version and the matching QA receipt. It must record the attempt before any mutation and reject duplicate attempts. Keep Studio open until read-back and reconciliation finish.
+3. **Verify destination** (Ctrl/Cmd+Shift+Y) invokes `verify-efa` independently. It must only read data. Both commands take the project path and zero-based workflow index. Both require a successful exit and a complete `receipt` event. Treat a missing receipt as unconfirmed. Inspect the operator journal before taking further action.
 
 ## Offline report checks
 
@@ -93,6 +101,9 @@ In **ERP delivery**, choose **Check report** and open a single JSON file of up t
 
 The command `erp-migration-connect --check-report FILE` runs the same offline check and prints a JSON summary. A failed comparison exits with a nonzero status. This command does not accept write flags.
 
+- [Installments](native-installments.md) checks payment schedules and the receipt for an issued document.
+- [Stock planning](native-stock-plan.md) checks move order, lots, returns and recovery from partial delivery.
+- [Recognition](native-recognition.md) checks deferred revenue and expense schedules against recorded evidence.
 - For a [quotation](native-quote-identity.md), use `quote_identity` to verify the staged header, line membership and which external ID resolves to the order.
 - For [inventory](native-stock-dates.md), use `stock_dates` to verify transfer and valuation timestamps, including recognition dates in each applicable time zone.
 - For a previously sealed chart comparison, choose `balance-gate-<sha256>.json` alongside its original `odoo-chart-<sha256>.json`. Both names must match the file contents. The checker reads only that named sibling, verifies both trial balances, and independently recomputes every account code, type and amount discrepancy. An accurate record of a past mismatch still fails the balance check. Older receipts missing a database generation are labeled accordingly. These checks cover the archived period only.

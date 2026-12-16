@@ -1,12 +1,12 @@
 //! The project has no execution authority. An operator may explicitly install
-//! a pinned offline verifier for one absolute project in their private settings.
+//! a pinned operator for one absolute project in their private settings.
 use super::*;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 
 const FAIL: &str = "Offline verifier unavailable or returned incomplete evidence. Check its installation and the saved selection.";
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Reviewer {
     project: PathBuf,
@@ -14,6 +14,30 @@ pub(super) struct Reviewer {
     sha256: String,
     #[serde(default)]
     local_qa_workflows: Vec<usize>,
+    #[serde(default)]
+    delivery_workflows: Vec<usize>,
+    delivery_target: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation {
+    Refresh,
+    Rehearse,
+    Apply,
+    Verify,
+}
+impl Operation {
+    pub(super) fn live(self) -> bool {
+        matches!(self, Self::Apply | Self::Verify)
+    }
+    fn command(self) -> &'static str {
+        match self {
+            Self::Refresh => "refresh",
+            Self::Rehearse => "rehearse",
+            Self::Apply => "apply-efa",
+            Self::Verify => "verify-efa",
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,23 +113,52 @@ impl Reviewer {
         self.local_qa_workflows.contains(&(index + 1))
     }
 
-    pub(super) fn rehearse(
+    pub(super) fn target(&self, index: usize) -> Option<&str> {
+        self.delivery_target.as_deref().filter(|name| {
+            self.delivery_workflows.contains(&(index + 1))
+                && !name.is_empty()
+                && *name == name.trim()
+                && name.len() <= 96
+                && !name.chars().any(char::is_control)
+        })
+    }
+
+    pub(super) fn operate(
         &self,
         index: usize,
-        run: bool,
+        operation: Operation,
         meter: &Live,
         cancel: &AtomicBool,
     ) -> Result<String, String> {
-        self.check()?;
-        if !self.permits(index) || cancel.load(Ordering::Relaxed) {
-            return Err("No local rehearsal registered for this workflow.".into());
+        // Bind the confirmation to the exact registration shown to the operator.
+        let permitted = if operation.live() {
+            self.target(index).is_some()
+        } else {
+            self.permits(index)
+        };
+        if Self::load(&self.project).as_ref() != Some(self)
+            || cancel.load(Ordering::Relaxed)
+            || !permitted
+        {
+            return Err("Registration unavailable or changed. Reopen delivery.".into());
         }
-        let mut cmd = self.command(if run { "rehearse" } else { "refresh" })?;
-        // Never terminate an operator while its private copy is being closed.
+        self.check()?;
+        let mut cmd = self.command(operation.command())?;
+        // Never interrupt an ongoing write or abandon local cleanup. Drain
+        // malformed output without displaying it or sending a second command.
         let mut child = cmd.arg(index.to_string()).spawn().map_err(|_| FAIL)?;
-        let reader = BufReader::new(child.stdout.take().ok_or(FAIL)?);
-        let result = rehearsal_stream(reader, run, meter);
+        let mut reader = BufReader::new(child.stdout.take().ok_or(FAIL)?);
+        let result = operator_stream(&mut reader, operation, meter);
+        if result.is_err() {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        }
         let exit = child.wait().map_err(|_| FAIL)?;
+        if operation.live() && (!exit.success() || result.is_err()) {
+            return Err(
+                "Destination result unconfirmed. Inspect the operator receipt before continuing."
+                    .into(),
+            );
+        }
         let summary = result?;
         if !exit.success() {
             return Err(FAIL.into());
@@ -256,7 +309,11 @@ impl Reviewer {
     }
 }
 
-fn rehearsal_stream(mut reader: impl BufRead, run: bool, meter: &Live) -> Result<String, String> {
+fn operator_stream(
+    mut reader: impl BufRead,
+    op: Operation,
+    meter: &Live,
+) -> Result<String, String> {
     let mut line = Vec::new();
     let mut summary = None;
     loop {
@@ -278,6 +335,8 @@ fn rehearsal_stream(mut reader: impl BufRead, run: bool, meter: &Live) -> Result
             "provenance" | "rules" | "mapping" | "reconcile" | "awaiting_qa" => (0, "Selection"),
             "source" | "snapshot" => (1, "Live source"),
             "target" => (2, "Destination checks"),
+            "backup" if op.live() => (3, "Destination backup"),
+            "precheck" | "units" | "write" if op.live() => (4, "Destination"),
             "runtime" | "cluster" | "server" => (3, "Local environment"),
             "precheck" | "units" | "write" => (4, "Local QA"),
             "verify" | "cleanup" | "receipt" => (5, "Reconciliation"),
@@ -292,23 +351,26 @@ fn rehearsal_stream(mut reader: impl BufRead, run: bool, meter: &Live) -> Result
                 ));
             }
             "reviewed"
-                if e.stage == if run { "receipt" } else { "target" }
+                if (e.stage == "receipt" || (e.stage == "target" && op == Operation::Refresh))
                     && e.done > 0
                     && e.ready == e.done
                     && e.total == e.done
                     && e.hold == 0 =>
             {
-                summary = Some(if run {
-                    format!(
-                        "{} verified in local QA   ·   Local copy removed   ·   Destination unchanged",
-                        num(e.done)
-                    )
-                } else {
-                    format!(
-                        "{} candidates checked against live data   ·   Read only   ·   Local QA still required",
-                        num(e.done)
-                    )
-                });
+                let message = match op {
+                    Operation::Refresh if e.stage == "receipt" => {
+                        "verified at destination   ·   Read only"
+                    }
+                    Operation::Refresh => {
+                        "candidates checked against live data   ·   Read only   ·   Check the QA receipt before delivery"
+                    }
+                    Operation::Rehearse => {
+                        "verified in local QA   ·   Local copy removed   ·   Destination unchanged"
+                    }
+                    Operation::Apply => "verified at destination   ·   Delivery receipt confirmed",
+                    Operation::Verify => "verified at destination   ·   Read only",
+                };
+                summary = Some(format!("{} {message}", num(e.done)));
             }
             _ => return Err(FAIL.into()),
         }
@@ -323,19 +385,63 @@ mod tests {
     fn live_checks_do_not_authorize_or_report_qa() {
         let m = Live::default();
         let preview=b"{\"stage\":\"target\",\"done\":7,\"ready\":7,\"total\":7,\"hold\":0,\"status\":\"reviewed\"}\n";
-        assert!(rehearsal_stream(&preview[..], false, &m).is_ok());
-        assert!(rehearsal_stream(&preview[..], true, &m).is_err());
+        assert!(operator_stream(&preview[..], Operation::Refresh, &m).is_ok());
+        assert!(operator_stream(&preview[..], Operation::Rehearse, &m).is_err());
         let full = String::from_utf8_lossy(preview).replace("target", "receipt");
-        assert!(rehearsal_stream(full.as_bytes(), true, &m).is_ok());
+        assert!(operator_stream(full.as_bytes(), Operation::Rehearse, &m).is_ok());
         assert!(
-            rehearsal_stream(
+            operator_stream(
                 full.replace("\"done\":7", "\"done\":6").as_bytes(),
-                true,
+                Operation::Rehearse,
                 &m
             )
             .is_err()
         );
-        assert!(rehearsal_stream(full.repeat(2).as_bytes(), true, &m).is_err());
+        assert!(operator_stream(full.repeat(2).as_bytes(), Operation::Rehearse, &m).is_err());
+    }
+    #[test]
+    fn delivery_is_opt_in_per_workflow_and_named_destination() {
+        let mut r: Reviewer = serde_json::from_value(serde_json::json!({
+            "project":"/demo", "executable":"/bin/example", "sha256":"a".repeat(64),
+            "local_qa_workflows":[1]
+        }))
+        .unwrap();
+        assert!(r.permits(0));
+        assert!(r.target(0).is_none());
+        r.delivery_workflows = vec![2];
+        for invalid in [None, Some(""), Some("  "), Some("demo\nother")] {
+            r.delivery_target = invalid.map(String::from);
+            assert!(r.target(1).is_none());
+        }
+        r.delivery_target = Some("Demo ERP".into());
+        assert!(r.target(0).is_none());
+        assert!(!r.permits(1));
+        assert_eq!(r.target(1), Some("Demo ERP"));
+        assert_eq!(Operation::Verify.command(), "verify-efa");
+        assert_eq!(Operation::Apply.command(), "apply-efa");
+    }
+    #[test]
+    fn destination_needs_one_complete_final_receipt() {
+        let m = Live::default();
+        let backup =
+            r#"{"stage":"backup","done":0,"ready":0,"total":0,"hold":0,"status":"running"}"#;
+        let pass =
+            r#"{"stage":"receipt","done":7,"ready":7,"total":7,"hold":0,"status":"reviewed"}"#;
+        let data = format!("{backup}\n{pass}\n");
+        let apply = operator_stream(data.as_bytes(), Operation::Apply, &m).unwrap();
+        assert!(apply.contains("Delivery receipt") && !apply.contains("local QA"));
+        assert!(lock(&m).metrics[3].elapsed.is_some());
+        let verify =
+            operator_stream(format!("{pass}\n").as_bytes(), Operation::Verify, &m).unwrap();
+        assert!(verify.contains("Read only"));
+        for bad in [
+            data.replace("receipt", "target"),
+            data.replace("reviewed", "stopped"),
+            data.replace("\"ready\":7", "\"ready\":5"),
+            data.repeat(2),
+        ] {
+            assert!(operator_stream(bad.as_bytes(), Operation::Apply, &m).is_err());
+        }
     }
     #[test]
     fn pause_status_requires_a_consistent_complete_snapshot() {
@@ -356,5 +462,13 @@ mod tests {
             invalid[field] = value;
             assert!(read(&invalid).is_err());
         }
+    }
+    #[test]
+    fn refresh_can_recheck_an_existing_delivery_without_applying_it() {
+        let raw = br#"{"stage":"receipt","done":2,"total":2,"ready":2,"hold":0,"status":"reviewed"}
+"#;
+        let meter = Live::default();
+        let result = operator_stream(&raw[..], Operation::Refresh, &meter).unwrap();
+        assert!(result.contains("verified at destination") && result.contains("Read only"));
     }
 }

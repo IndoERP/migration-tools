@@ -29,6 +29,14 @@ const REHEARSAL: [(&str, &str); 6] = [
     ("shield", "Run QA"),
     ("check-circle", "Reconcile"),
 ];
+const LIVE: [(&str, &str); 6] = [
+    REHEARSAL[0],
+    REHEARSAL[1],
+    REHEARSAL[2],
+    ("archive", "Backup"),
+    ("cloud", "Destination"),
+    REHEARSAL[5],
+];
 
 fn review_summary(ui: &mut Ui, m: &Meter) {
     let totals = m.totals();
@@ -58,7 +66,9 @@ fn track(ui: &mut Ui, m: &Meter, archive: bool) {
         review_summary(ui, m);
         return;
     }
-    let labels = if m.rehearsal {
+    let labels = if m.operator.is_some_and(Operation::live) {
+        &LIVE[..]
+    } else if m.operator.is_some() {
         &REHEARSAL[..]
     } else if m.opening {
         &OPENING[..]
@@ -125,9 +135,13 @@ fn track(ui: &mut Ui, m: &Meter, archive: bool) {
             heading(13.),
             tint,
         );
-        let value = if m.rehearsal && elapsed.is_some() && i == 3 && x.count > 0 {
+        let value = if m.operator == Some(Operation::Rehearse)
+            && elapsed.is_some()
+            && i == 3
+            && x.count > 0
+        {
             format!("{:.1} MiB", x.count as f64 / 1_048_576.)
-        } else if m.rehearsal && x.count == 0 && elapsed.is_some() {
+        } else if m.operator.is_some() && x.count == 0 && elapsed.is_some() {
             if x.failed {
                 "Stopped"
             } else if running {
@@ -432,11 +446,63 @@ fn target(ui: &mut Ui, label: &str, endpoint: &erp_migration_connectors::deliver
     ));
 }
 impl Delivery {
+    fn destination_controls(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        enabled: bool,
+    ) -> Option<Operation> {
+        let setup = self.setup.as_ref()?;
+        let enabled =
+            enabled && !self.running() && self.confirm_operator != Some(Operation::Rehearse);
+        let confirming = self.confirm_operator == Some(Operation::Apply);
+        let shortcut = |ui: &mut Ui, key| {
+            ui.is_enabled()
+                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, key))
+        };
+        let mut run = None;
+        let panel = frame().corner_radius(8).stroke(Stroke::new(1., if confirming { GOLD } else { LINE })).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            caption(ui, "LIVE DESTINATION");
+            ui.label(RichText::new(name).font(heading(16.)).color(GOLD));
+            ui.label(format!("Workflow {:02}   ·   {}", setup.index + 1, setup.titles[setup.index]));
+            if confirming {
+                ui.colored_label(GOLD, "Confirm a live write for this workflow. The operator must validate the matching QA receipt before applying changes.");
+            }
+            ui.add_space(6.);
+            ui.add_enabled_ui(enabled, |ui| ui.horizontal_wrapped(|ui| {
+                if confirming {
+                    if tool(ui, "cloud", "Confirm live write", true)
+                        .on_hover_text("Confirm live write (Ctrl/Cmd+Shift+Enter)").clicked() || shortcut(ui, Key::Enter) {
+                        run = Some(Operation::Apply);
+                    }
+                    if button(ui, "Cancel", false).clicked() {
+                        self.confirm_operator = None;
+                        run = None;
+                    }
+                } else {
+                    if tool(ui, "check-circle", "Verify destination", false)
+                        .on_hover_text("Read only (Ctrl/Cmd+Shift+Y)").clicked() || shortcut(ui, Key::Y) {
+                        run = Some(Operation::Verify);
+                    }
+                    if !self.apply_started && (tool(ui, "cloud", "Review live write", false)
+                        .on_hover_text("Review destination and workflow (Ctrl/Cmd+Shift+A)").clicked() || shortcut(ui, Key::A)) {
+                        self.confirm_operator = Some(Operation::Apply);
+                    }
+                }
+            }));
+        });
+        if !confirming && self.confirm_operator == Some(Operation::Apply) {
+            panel.response.scroll_to_me(Some(Align::Center));
+        }
+        run
+    }
+
     fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
         if self.running() {
-            if lock(&self.meter).rehearsal {
+            if lock(&self.meter).operator.is_some() {
                 ui.spinner();
-                ui.label("Waiting for the operator to finish and clean up safely…");
+                ui.label("Waiting for the operator to finish safely…");
                 return;
             }
             let stop = &self.task.as_ref().unwrap().stop;
@@ -448,7 +514,7 @@ impl Delivery {
             return;
         }
         if archive {
-            if self.setup.as_ref().unwrap().verifier {
+            if self.setup.as_ref().unwrap().verifier.is_some() {
                 if tool(
                     ui,
                     "play",
@@ -645,15 +711,21 @@ impl Delivery {
             }
         }
         if !busy && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.confirm_rehearsal {
-                self.confirm_rehearsal = false;
+            if self.confirm_operator.is_some() {
+                self.confirm_operator = None;
             } else if self.confirm.is_none() && ui.ctx().memory(|m| m.focused().is_none()) {
                 return true;
             }
         }
         let setup = self.setup.as_ref().unwrap();
         let archive = setup.archive;
-        let rehearsal = setup.rehearsal && archive;
+        let rehearsal = archive && setup.verifier.as_ref().is_some_and(|r| r.permits(index));
+        let target_name = setup
+            .verifier
+            .as_ref()
+            .filter(|_| archive)
+            .and_then(|r| r.target(index))
+            .map(str::to_owned);
         // Do not hold the progress lock while painting or opening file dialogs.
         let snapshot = lock(&self.meter).clone();
         let title = if snapshot.opening {
@@ -672,7 +744,7 @@ impl Delivery {
             egui::Frame::NONE.inner_margin(Margin::symmetric(24,20)).show(ui,|ui|{
                 ui.set_min_width(if archive{650.}else{870.});
                 ui.set_width(ui.available_width().max(ui.min_size().x));
-                caption(ui,if rehearsal{"WORKFLOW    /    ISOLATED REHEARSAL"}else if archive{"OFFLINE REVIEW    /    SAVED EVIDENCE"}else{"DELIVERY    /    SAVED WORKFLOW"});
+                caption(ui,if target_name.is_some(){"WORKFLOW    /    REGISTERED DELIVERY"}else if rehearsal{"WORKFLOW    /    ISOLATED REHEARSAL"}else if archive{"OFFLINE REVIEW    /    SAVED EVIDENCE"}else{"DELIVERY    /    SAVED WORKFLOW"});
                 ui.add(Label::new(RichText::new(title).font(heading(24.))).truncate());
                 ui.add_space(9.);
                 ui.horizontal_wrapped(|ui|self.controls(ui,archive,file,index));
@@ -688,10 +760,11 @@ impl Delivery {
                         }else if let Some(i)=m.active{
                             let x=m.metrics[i];
                             let rate=x.count as f64 / x.since.map(|v|v.elapsed().as_secs_f64()).unwrap_or_default().max(0.001);
-                            if m.rehearsal && i==3 && x.count>0{
+                            if m.operator==Some(Operation::Rehearse) && i==3 && x.count>0{
                                 ui.colored_label(MINT,format!("Local copy    ·    {:.1} MiB    ·    {:.1} s",x.count as f64 / 1_048_576.,start.elapsed().as_secs_f32()));
-                            }else if m.rehearsal && x.count==0 {
-                                ui.colored_label(MINT,format!("{}    ·    {:.1} s",REHEARSAL[i].1,start.elapsed().as_secs_f32()));
+                            }else if let Some(op)=m.operator && x.count==0 {
+                                let step=if op.live(){LIVE[i]}else{REHEARSAL[i]};
+                                ui.colored_label(MINT,format!("{}    ·    {:.1} s",step.1,start.elapsed().as_secs_f32()));
                             }else{
                                 ui.colored_label(MINT,format!("{} rows    ·    {} rows/s    ·    {:.1} s",num(x.count),num(rate as u64),start.elapsed().as_secs_f32()));
                             }
@@ -708,7 +781,13 @@ impl Delivery {
                     if reviewing && !m.reports.is_empty(){reports(ui,self.setup.as_ref().unwrap(),m,&mut self.list);}
                 }
                 self.gate(ui);
-                if rehearsal && !snapshot.opening {
+                if !snapshot.opening && let Some(name) = &target_name {
+                    ui.add_space(10.);
+                    if let Some(op) = self.destination_controls(ui, name, !busy && !close) {
+                        self.operate(op);
+                    }
+                }
+                if rehearsal && !snapshot.opening && self.confirm_operator!=Some(Operation::Apply) {
                     ui.add_space(10.);
                     frame().corner_radius(8).show(ui,|ui|{
                         ui.set_width(ui.available_width());
@@ -716,18 +795,19 @@ impl Delivery {
                         ui.label("Read the source and destination again. QA runs in a disposable copy with background jobs off.");
                         ui.add_space(6.);
                         ui.add_enabled_ui(!busy, |ui|ui.horizontal_wrapped(|ui|{
-                            if self.confirm_rehearsal {
+                            if self.confirm_operator == Some(Operation::Rehearse) {
                                 ui.colored_label(GOLD, "Create a local copy and test the selected changes?");
-                                if tool(ui,"shield","Confirm local QA",true).on_hover_text("Confirm local QA (Ctrl/Cmd+Enter)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::Enter))){self.rehearse(true);}
-                                if button(ui,"Cancel",false).clicked(){self.confirm_rehearsal=false;}
+                                if tool(ui,"shield","Confirm local QA",true).on_hover_text("Confirm local QA (Ctrl/Cmd+Enter)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::Enter))){self.operate(Operation::Rehearse);}
+                                if button(ui,"Cancel",false).clicked(){self.confirm_operator=None;}
                             } else {
-                                if tool(ui,"database","Check live data",false).on_hover_text("Check live data (Ctrl/Cmd+L)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::L))){self.rehearse(false);}
-                                if tool(ui,"play","Run local QA",true).on_hover_text("Review local QA request (Ctrl/Cmd+R)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::R))){self.confirm_rehearsal=true;}
+                                if tool(ui,"database","Check live data",false).on_hover_text("Check live data (Ctrl/Cmd+L)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::L))){self.operate(Operation::Refresh);}
+                                if tool(ui,"play","Run local QA",true).on_hover_text("Review local QA request (Ctrl/Cmd+R)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::R))){self.confirm_operator=Some(Operation::Rehearse);}
                             }
                         }));
                     });
                     return;
                 }
+                if target_name.is_some() && !snapshot.opening { return; }
                 ui.add_space(10.);
                 frame().corner_radius(8).show(ui,|ui|{
                     ui.set_width(ui.available_width());
@@ -785,6 +865,52 @@ fn check_cutover(path: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
     #[test]
+    fn destination_shortcuts_require_distinct_review_and_confirmation() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let mut page = Delivery {
+            setup: Some(Setup {
+                file: PathBuf::new(),
+                index: 0,
+                archive: true,
+                verifier: None,
+                titles: vec!["Synthetic".into()],
+            }),
+            ..Default::default()
+        };
+        let press = |p: &mut Delivery, key, modifiers| {
+            let mut op = None;
+            let _ = ctx.run_ui(
+                RawInput {
+                    events: vec![Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    op = p.destination_controls(ui, "Demo ERP", true).or(op);
+                },
+            );
+            op
+        };
+        let live = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert!(press(&mut page, Key::Enter, live).is_none());
+        assert!(press(&mut page, Key::Y, live) == Some(Operation::Verify));
+        assert!(press(&mut page, Key::A, live).is_none());
+        assert!(page.confirm_operator == Some(Operation::Apply));
+        assert!(press(&mut page, Key::Enter, Modifiers::COMMAND).is_none());
+        assert!(press(&mut page, Key::Enter, live) == Some(Operation::Apply));
+        page.confirm_operator = None;
+        page.apply_started = true;
+        assert!(press(&mut page, Key::A, live).is_none());
+        assert!(page.confirm_operator.is_none());
+        assert!(press(&mut page, Key::Y, live) == Some(Operation::Verify));
+    }
+    #[test]
     fn report_dialog_checks_both_financial_examples_from_disk() {
         for name in ["periods", "analytic"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -801,8 +927,7 @@ mod tests {
             file: PathBuf::new(),
             index: 0,
             archive: true,
-            verifier: true,
-            rehearsal: false,
+            verifier: None,
             titles: (1..=65).map(|i| format!("Example {i}")).collect(),
         };
         let m = Meter {

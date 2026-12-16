@@ -7,6 +7,7 @@ use erp_migration_connectors::{
 };
 mod reviewer;
 mod view;
+use reviewer::Operation;
 
 type Live = Arc<Mutex<Meter>>;
 type Outcome = Result<(String, Option<(Prepared, bool)>), String>;
@@ -29,15 +30,15 @@ pub(super) struct Delivery {
     verified: bool,
     confirm: Option<Mode>,
     challenge: String,
-    confirm_rehearsal: bool,
+    confirm_operator: Option<Operation>,
+    apply_started: bool,
 }
 struct Setup {
     file: PathBuf,
     index: usize,
     titles: Vec<String>,
     archive: bool,
-    verifier: bool,
-    rehearsal: bool,
+    verifier: Option<reviewer::Reviewer>,
 }
 impl Setup {
     fn read(file: &Path, index: usize) -> Result<Self, String> {
@@ -59,8 +60,7 @@ impl Setup {
             index,
             titles,
             archive: pipeline::review_only(file),
-            verifier: reviewer::Reviewer::load(file).is_some(),
-            rehearsal: reviewer::Reviewer::load(file).is_some_and(|r| r.permits(index)),
+            verifier: reviewer::Reviewer::load(file),
         })
     }
 }
@@ -87,7 +87,7 @@ struct Report {
 }
 #[derive(Clone, Default)]
 struct Meter {
-    rehearsal: bool,
+    operator: Option<Operation>,
     opening: bool,
     metrics: [Metric; 6],
     active: Option<usize>,
@@ -213,7 +213,7 @@ impl Delivery {
         }
         self.notice = None;
         self.confirm = None;
-        self.confirm_rehearsal = false;
+        self.confirm_operator = None;
         self.challenge.clear();
         let meter = self.meter.clone();
         lock(&meter).begin(action);
@@ -227,7 +227,7 @@ impl Delivery {
         });
     }
     fn reset(&mut self) {
-        self.confirm_rehearsal = false;
+        self.confirm_operator = None;
         self.packet = None;
         self.recipe = None;
         self.verified = false;
@@ -246,13 +246,27 @@ impl Delivery {
             }
         });
     }
-    fn rehearse(&mut self, run: bool) {
+    fn operate(&mut self, op: Operation) {
         let Some(setup) = &self.setup else { return };
-        let (file, index) = (setup.file.clone(), setup.index);
+        let Some(verifier) = setup.verifier.clone() else {
+            return;
+        };
+        let index = setup.index;
+        if self.running() || !setup.archive {
+            return;
+        }
+        if op == Operation::Apply {
+            if self.confirm_operator != Some(op)
+                || self.apply_started
+                || verifier.target(index).is_none()
+            {
+                return;
+            }
+            self.apply_started = true;
+        }
         self.spawn(None, move |meter, stop| {
-            let verifier = reviewer::Reviewer::load(&file).ok_or("Operator unavailable.")?;
-            lock(meter).rehearsal = true;
-            Ok((verifier.rehearse(index, run, meter, stop)?, None))
+            lock(meter).operator = Some(op);
+            Ok((verifier.operate(index, op, meter, stop)?, None))
         });
     }
     fn start(&mut self, action: Action) {
