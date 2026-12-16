@@ -905,7 +905,7 @@ mod tests {
         };
         let press = |p: &mut Delivery, key, modifiers| {
             let mut op = None;
-            let _ = ctx.run_ui(
+            let output = ctx.run_ui(
                 RawInput {
                     events: vec![Event::Key {
                         key,
@@ -920,6 +920,7 @@ mod tests {
                     op = p.destination_controls(ui, "Demo ERP", true).or(op);
                 },
             );
+            output.drop_without_applying_deltas();
             op
         };
         let live = Modifiers::COMMAND | Modifiers::SHIFT;
