@@ -13,7 +13,7 @@ const SCOPE: &str = "Incomplete stock snapshot, repeated identity or unexpected 
 const PENDING: &str = "Pending stock validation can preserve only the current UTC day.";
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum Effective {
+pub(super) enum Effective {
     Day(NaiveDate),
     Instant(DateTime<Utc>),
 }
@@ -25,7 +25,7 @@ fn number(s: &str) -> Checked<u32> {
     s.parse().map_err(|_| DATE)
 }
 
-fn effective(value: &Value) -> Checked<Effective> {
+pub(super) fn effective(value: &Value) -> Checked<Effective> {
     let s = value.as_str().ok_or(DATE)?;
     let b = s.as_bytes();
     if !(10..=32).contains(&s.len()) || !s.is_ascii() || b[4] != b'-' || b[7] != b'-' {
@@ -118,7 +118,7 @@ fn owner(owners: &HashMap<u64, Effective>, key: &Value) -> Checked<Effective> {
     owners.get(&id(key)?).copied().ok_or(SCOPE)
 }
 
-fn compare(data: &Value, today: NaiveDate) -> Checked<String> {
+pub(super) fn compare(data: &Value, today: NaiveDate) -> Checked<String> {
     id(&data["company_id"])?;
     let books = data["stock_books"].as_u64().ok_or(SCOPE)?;
     let valuation = data["valuation"].as_bool().ok_or(SCOPE)?;

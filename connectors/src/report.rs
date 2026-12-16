@@ -3,9 +3,12 @@
 mod analytic;
 mod balances;
 mod input;
+pub mod issued_installments;
 mod periods;
 mod quote_identity;
+pub mod recognition;
 mod stock_dates;
+mod stock_plan;
 pub use input::parse;
 use serde::Deserialize;
 use serde_json::Value;
@@ -395,6 +398,9 @@ pub fn check(data: &Value) -> Result<String, String> {
             Some("analytic_projection") => analytic::check(data),
             Some("quote_identity") => quote_identity::check(data),
             Some("stock_dates") => stock_dates::check(data),
+            Some("issued_installments") => issued_installments::check(data),
+            Some("issued_recognition") => recognition::check(data),
+            Some("stock_plan") => stock_plan::check(data),
             _ => Err("Unknown report check.".into()),
         };
     }
