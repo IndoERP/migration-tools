@@ -101,10 +101,15 @@ A reviewer that implements both `ticket-cases` and `ticket-hours` can opt in wit
 
 ## Offline report checks
 
-In **ERP delivery**, choose **Check report** and open a single JSON file of up to 64 MiB. Keep it private. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.
+In **ERP delivery**, choose **Check report** and select one or more private JSON files of up to 64 MiB each. The worker opens one file at a time, shows progress and stops at the first error. Results follow the order returned by the file chooser. A plan without a receipt remains a plan even if every check completes. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.
 
 The command `erp-migration-connect --check-report FILE` runs the same offline check and prints a JSON summary. A failed comparison exits with a nonzero status. This command does not accept write flags.
 
+- [Bank and payment history](native-history.md) checks linked accounting records and adoption receipts.
+- [Issued tax](native-issued-tax.md) checks tax line ownership, signed amounts and receipts.
+- [Purchase bill origins](native-purchase-bill-origins.md) checks links and installment schedules.
+- [Original partial allocations](native-original-allocations.md) checks the open settlement evidence and exact amounts.
+- [Private counterparties](native-private-counterparties.md) checks anonymous archived identities.
 - [Installments](native-installments.md) checks payment schedules and the receipt for an issued document.
 - [Legacy units](native-legacy-units.md) checks parent units, shared external IDs and additional units on product variants.
 - [Stock planning](native-stock-plan.md) checks move order, lots, returns and recovery from partial delivery.

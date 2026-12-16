@@ -38,6 +38,35 @@ const LIVE: [(&str, &str); 6] = [
     REHEARSAL[5],
 ];
 
+// Run one packet at a time so peak memory is bounded by the largest input.
+// Never include private filenames or a successful batch count on failure.
+fn check_reports(paths: &[PathBuf], live: &Live, stop: &AtomicBool) -> Result<String, String> {
+    if paths.is_empty() {
+        return Err("Choose at least one saved check.".into());
+    }
+    let mut lines = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Check stopped.".into());
+        }
+        lock(live).checking = Some((index + 1, paths.len()));
+        let result = erp_migration_connectors::report::check_file(path)
+            .map_err(|error| format!("Check {} of {} stopped · {error}", index + 1, paths.len()))?;
+        if stop.load(Ordering::Relaxed) {
+            return Err("Check stopped.".into());
+        }
+        if paths.len() == 1 {
+            return Ok(result);
+        }
+        lines.push(format!("{:02}    {result}", index + 1));
+    }
+    Ok(format!(
+        "{} checks completed · No ERP requests\n{}",
+        lines.len(),
+        lines.join("\n")
+    ))
+}
+
 fn review_summary(ui: &mut Ui, m: &Meter) {
     let totals = m.totals();
     ui.columns(4, |columns| {
@@ -696,15 +725,11 @@ impl Delivery {
                             self.notice = Some(check_cutover(&path));
                         }
                         if ui.add_enabled_ui(!busy,|ui|tool(ui,"check-circle","Check report",false)).inner
-                            .on_hover_text("Check saved balances, ledgers, allocations, stock dates or quotation identities.")
-                            .clicked() && let Some(path)=rfd::FileDialog::new().set_title("Check saved evidence").add_filter("Saved report check",&["json"]).pick_file()
+                            .on_hover_text("Select one or more saved checks. Validate each file locally and stop on a mismatch.")
+                            .clicked() && let Some(paths)=rfd::FileDialog::new().set_title("Check saved evidence").add_filter("Saved report check",&["json"]).pick_files()
                         {
                             self.reset();
-                            self.spawn(None,move |_,stop|{
-                                let summary=erp_migration_connectors::report::check_file(&path)?;
-                                if stop.load(Ordering::Relaxed){return Err("Check stopped.".into());}
-                                Ok((summary,None))
-                            });
+                            self.spawn(None,move |live,stop| Ok((check_reports(&paths,live,stop)?,None)));
                         }
                         if ui.add_enabled_ui(!busy,|ui|tool(ui,"layers","Opening files",false)).inner
                             .on_hover_text("Prepare local opening CSVs from a reviewed JSON profile. No ERP requests.")
@@ -780,7 +805,9 @@ impl Delivery {
                     track(ui,m,archive);
                     ui.add_space(6.);
                     if busy && let Some(start)=m.started{
-                        if reviewing{
+                        if let Some((number,count))=m.checking{
+                            ui.colored_label(MINT,format!("Checking file {number} of {count}    ·    {:.1} s",start.elapsed().as_secs_f32()));
+                        }else if reviewing{
                             ui.colored_label(MINT,format!("Checking workflow {:02}    ·    {} of {} complete    ·    {:.1} s",m.current+1,m.reports.len(),m.scope,start.elapsed().as_secs_f32()));
                         }else if let Some(i)=m.active{
                             let x=m.metrics[i];
@@ -937,12 +964,39 @@ mod tests {
         assert!(press(&mut page, Key::Y, live) == Some(Operation::Verify));
     }
     #[test]
-    fn report_dialog_checks_both_financial_examples_from_disk() {
-        for name in ["periods", "analytic"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("../examples/delivery/{name}.json"));
-            assert!(erp_migration_connectors::report::check_file(&path).is_ok());
-        }
+    fn report_dialog_checks_multiple_packets_and_stops_at_first_invalid_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/delivery");
+        let mut paths = [
+            "periods",
+            "analytic",
+            "bank-history",
+            "payment-history",
+            "issued-tax",
+            "purchase-bill-origins",
+            "private-counterparties",
+            "original-allocations",
+        ]
+        .map(|name| root.join(format!("{name}.json")));
+        let live = Live::default();
+        let stop = AtomicBool::new(false);
+        let summary = check_reports(&paths, &live, &stop).unwrap();
+        assert!(summary.starts_with("8 checks completed"));
+        assert_eq!(summary.lines().count(), 9);
+        assert_eq!(lock(&live).checking, Some((8, 8)));
+        assert_eq!(
+            check_reports(&paths[..1], &live, &stop).unwrap(),
+            erp_migration_connectors::report::check_file(&paths[0]).unwrap()
+        );
+        paths[2] = root.join("unavailable.json");
+        let error = check_reports(&paths, &live, &stop).unwrap_err();
+        assert!(error.starts_with("Check 3 of 8 stopped"));
+        assert!(!error.contains("unavailable.json"));
+        assert_eq!(lock(&live).checking, Some((3, 8)));
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            check_reports(&paths, &live, &stop).unwrap_err(),
+            "Check stopped."
+        );
     }
 
     #[test]

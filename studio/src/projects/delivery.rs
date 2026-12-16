@@ -87,6 +87,7 @@ struct Report {
 }
 #[derive(Clone, Default)]
 struct Meter {
+    checking: Option<(usize, usize)>,
     operator: Option<Operation>,
     opening: bool,
     metrics: [Metric; 6],
