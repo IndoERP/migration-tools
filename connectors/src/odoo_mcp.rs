@@ -16,6 +16,7 @@ struct Reader {
     context: Value,
     companies: BTreeSet<i64>,
     size: usize,
+    snapshot: bool,
 }
 
 fn array(mut data: Value, name: &str) -> Result<Vec<Value>> {
@@ -47,23 +48,26 @@ impl Reader {
         if selected.is_some() && fixed.is_some() && selected != fixed {
             return Err(COMPANY.into());
         }
-        if let Some(cid) = selected.or(fixed) {
-            if !companies.is_empty() && !companies.contains(&cid) {
+        let forced = ctx.get("force_company").map(id).transpose()?;
+        let current = ctx.get("company_id").map(id).transpose()?;
+        let chosen = selected.or(fixed);
+        if let Some(cid) = chosen.or(forced).or(current) {
+            if (!companies.is_empty() && !companies.contains(&cid))
+                || forced.is_some_and(|v| v != cid)
+                || current.is_some_and(|v| v != cid)
+            {
                 return Err(COMPANY.into());
             }
-            companies = BTreeSet::from([cid]);
-            ctx["allowed_company_ids"] = json!([cid]);
-            ctx["force_company"] = json!(cid);
-        } else if let Some(forced) = ctx.get("force_company") {
-            let cid = id(forced)?;
-            if !companies.is_empty() && !companies.contains(&cid) {
-                return Err(COMPANY.into());
-            }
-            if companies.is_empty() {
-                companies.insert(cid);
+            if chosen.is_some() || companies.is_empty() {
+                companies = BTreeSet::from([cid]);
                 ctx["allowed_company_ids"] = json!([cid]);
             }
-            ctx["force_company"] = json!(cid);
+            if chosen.is_some() || forced.is_some() {
+                ctx["force_company"] = json!(cid);
+            }
+            if current.is_some() {
+                ctx["company_id"] = json!(cid);
+            }
         }
         ctx["active_test"] = json!(false);
         ctx["bin_size"] = json!(false);
@@ -71,6 +75,7 @@ impl Reader {
             context: ctx,
             companies,
             size: page_size(&req.config)?,
+            snapshot: false,
         })
     }
     fn check_company(&self, row: &Value) -> Result<()> {
@@ -252,6 +257,12 @@ impl Reader {
             if virtual_field(field) {
                 continue;
             }
+            if field != "id" && meta.get(field).is_none() {
+                return Err("Check source field names and read permissions".into());
+            }
+            if meta[field]["company_dependent"] == true && self.companies.len() != 1 {
+                return Err("Select one company for company-dependent fields".into());
+            }
             if let Some(name) = meta[field]["alias_of"].as_str() {
                 if !identifier(name) {
                     return Err(METADATA.into());
@@ -267,6 +278,20 @@ impl Reader {
         }
         if binary {
             requested.extend(["type", "checksum", "file_size"]);
+        }
+        // Resolve field types once per extraction. Keep the JSON connector API
+        // lossless and use stable relation IDs only in Studio CSV files.
+        let mut projection = Vec::new();
+        if self.snapshot {
+            for field in fields {
+                match meta[field]["type"].as_str() {
+                    Some("many2one") => projection.push((field, true)),
+                    Some("date" | "datetime" | "text" | "char" | "html" | "selection") => {
+                        projection.push((field, false))
+                    }
+                    _ => {}
+                }
+            }
         }
         let requested: Vec<String> = requested.into_iter().map(String::from).collect();
         let mut consume = |call: &mut Call<'_>, mut rows: Vec<Value>| {
@@ -315,6 +340,15 @@ impl Reader {
                     }
                     if read {
                         return emit(take_binary(&mut row[&req.field]));
+                    }
+                }
+                for &(name, relation) in &projection {
+                    let value = row.get_mut(name).ok_or(RECORD)?;
+                    if *value == false {
+                        *value = Value::Null;
+                    } else if relation && !value.is_null() {
+                        let key = if value.is_array() { &value[0] } else { &*value };
+                        *value = json!(id(key)?);
                     }
                 }
                 emit(select(row, fields)?)?;
@@ -380,15 +414,25 @@ impl Reader {
     }
 }
 
-pub(super) fn execute(req: &Request, emit: &mut Emit<'_>) -> Result<()> {
-    let reader = Reader::new(req)?;
-    let mut session = super::transport::Session::connect(&req.config)?;
-    let call = &mut |name: &str, args: Value| session.call(name, args);
-    match req.operation.as_str() {
+pub(super) fn execute(req: &Request, emit: &mut Emit<'_>, snapshot: bool) -> Result<()> {
+    let mut reader = Reader::new(req)?;
+    reader.snapshot = snapshot;
+    if matches!(req.operation.as_str(), "rpc_check" | "rpc_read") {
+        let result = super::rpc::direct(req, reader.context, &reader.companies)?;
+        return emit(result);
+    }
+    let mut run = |call: &mut Call<'_>| match req.operation.as_str() {
         "list_entities" => emit(reader.list(call)?),
         "module_inventory" => emit(reader.modules(call)?),
         "discover" => emit(reader.discover(call, &req.entity)?),
         _ => reader.scan(req, call, emit),
+    };
+    if req.config["type"] == "odoo-rpc" {
+        let mut session = super::rpc::Session::connect(&req.config, None)?;
+        run(&mut |name, args| session.tool(name, args, &reader.context))
+    } else {
+        let mut session = super::transport::Session::connect(&req.config)?;
+        run(&mut |name, args| session.call(name, args))
     }
 }
 
@@ -440,6 +484,58 @@ mod tests {
             reader.scan(&req, &mut call, &mut |_| panic!()).unwrap_err(),
             COMPANY
         );
+    }
+
+    #[test]
+    fn snapshot_uses_relation_ids_and_keeps_boolean_false() {
+        let mut req = request();
+        req.fields = vec!["company_id".into(), "date".into(), "active".into()];
+        let mut reader = Reader::new(&req).unwrap();
+        reader.snapshot = true;
+        let mut rows = Vec::new();
+        reader.scan(&req, &mut |name, args| {
+            if name == "odoo_get_model_metadata" {
+                return Ok(json!({"model":{"name":"x.document","fields":{
+                    "company_id":{"type":"many2one"}, "date":{"type":"date"}, "active":{"type":"boolean"}
+                }}}));
+            }
+            if args["order"] == "id desc" {
+                return Ok(json!({"records":[{"id":2}]}));
+            }
+            Ok(json!({"records":[
+                {"id":1,"company_id":[2,"Example"],"date":false,"active":false},
+                {"id":2,"company_id":false,"date":"2026-12-01","active":true}
+            ]}))
+        }, &mut |row| { rows.push(row); Ok(()) }).unwrap();
+        assert_eq!(rows[0], json!({"company_id":2,"date":null,"active":false}));
+        assert_eq!(
+            rows[1],
+            json!({"company_id":null,"date":"2026-12-01","active":true})
+        );
+    }
+
+    #[test]
+    fn validates_fields_before_fetching_even_an_empty_page() {
+        let mut req = request();
+        req.company = None;
+        req.config = json!({"type":"odoo-rpc"});
+        for field in ["missing", "price"] {
+            req.fields = vec![field.to_owned()];
+            let reader = Reader::new(&req).unwrap();
+            assert!(reader.scan(&req, &mut |name, _| {
+                assert_eq!(name, "odoo_get_model_metadata");
+                Ok(json!({"model":{"name":"x.document","fields":{"price":{"company_dependent":true}}}}))
+            }, &mut |_| panic!()).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_company_context() {
+        let mut req = request();
+        req.config["context"]["company_id"] = json!(3);
+        assert!(Reader::new(&req).is_err());
+        req.config["context"] = json!({"force_company":3});
+        assert!(Reader::new(&req).is_err());
     }
 
     #[test]

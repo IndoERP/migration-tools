@@ -2,6 +2,22 @@
 
 Place the chosen configuration under the project's `source` key. Technical entity and field names come from discovery. Request the fields used by your mapping and keep the source stable for the extraction. Each adapter exposes `list_entities()`, `discover(entity)` and `rows(entity, fields)`. Odoo adapters also expose `read_binary(entity, record_id, field)`. Pagination and large-file readers stream records to the engine.
 
+## Direct Odoo RPC
+
+Install the [native connector](native-connectors.md) and use the origin of a server that supports the external JSON-RPC API. Use a read-only account. Provide values for the two environment variables to the process running Studio or the connector.
+
+```yaml
+type: odoo-rpc
+url: https://erpforall.example.id
+database: demo
+login_env: SOURCE_LOGIN
+password_env: SOURCE_PASSWORD
+company_id: 2
+page_size: 200
+```
+
+Studio accepts the same settings as JSON under `config` in a snapshot request. The reader uses model metadata and bounded ID pages. Select a single company for company-dependent fields. As with the MCP adapter, keep the source stable during extraction. A page limit does not freeze changes to earlier rows.
+
 ## Odoo through odoo-rust-mcp
 
 Configure the upstream Odoo instance in the existing MCP service. Use its alias in the project.

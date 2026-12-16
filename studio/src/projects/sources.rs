@@ -143,7 +143,7 @@ impl Sources {
                     if self.task.is_none(){close=tool(ui,"close","",false).on_hover_text("Close").clicked();}
                 });
             });
-            ui.colored_label(DIM,"Odoo PostgreSQL  /  Odoo MCP  /  CSV & XLSX  /  SAP  /  Oracle  /  Dynamics");
+            ui.colored_label(DIM,"Odoo PostgreSQL  /  RPC  /  MCP  /  CSV & XLSX  /  SAP  /  Oracle  /  Dynamics");
             ui.separator();
             if let Some(t)=&self.task{
                 ctx.request_repaint_after(Duration::from_millis(120));
@@ -172,7 +172,13 @@ impl Sources {
                     let host=erp_migration_connectors::service_url(url).map(|u|u.origin().ascii_serialization()).unwrap_or_else(|_|"Invalid URL".into());
                     ui.monospace(host);
                 }
-                for name in ["dsn_env","token_env","username_env","password_env"]{
+                if r.config["type"]=="odoo-rpc" && let Some(db)=r.config["database"].as_str(){
+                    ui.add(Label::new(format!("Database  ·  {db}")).truncate()).on_hover_text(db);
+                }
+                if r.config["entities"][&r.entity]["domain"].as_array().is_some_and(|v|!v.is_empty()){
+                    ui.label("A source domain filters this snapshot.");
+                }
+                for name in ["dsn_env","token_env","username_env","login_env","password_env"]{
                     if let Some(s)=r.config[name].as_str().filter(|s|erp_migration_connectors::identifier(s)){
                         ui.monospace(format!("{name} = {s}"));
                     }

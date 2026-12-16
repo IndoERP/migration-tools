@@ -89,7 +89,7 @@ if model == "failed":
 
 
 @pytest.mark.parametrize(
-    "kind", ["file", "sap", "oracle", "dynamics", "odoo-mcp", "odoo-postgres"]
+    "kind", ["file", "sap", "oracle", "dynamics", "odoo-mcp", "odoo-postgres", "odoo-rpc"]
 )
 def test_streaming_source_capabilities(connector, tmp_path, kind):
     source = open_source({"type": kind}, tmp_path)
@@ -328,3 +328,103 @@ def test_virtual_environment_pins_companion_and_rejects_broken_link(tmp_path, mo
     monkeypatch.setenv("ERP_MIGRATION_CONNECTOR", "relative")
     with pytest.raises(SourceError):
         executable(SourceError)
+
+
+def test_direct_odoo_reads_and_streams_on_loopback(native, tmp_path, monkeypatch):
+    import base64
+    import xmlrpc.client
+
+    from erp_migrate.native_connectors import NativeOdooRpc
+
+    secret = uuid4().hex
+    data = bytes(range(256)) * 1025
+    methods = []
+    contexts = []
+    valid = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/jsonrpc":
+                message = json.loads(body)
+                params = message["params"]
+                args = params["args"]
+                if params["service"] == "common":
+                    methods.append(params["method"])
+                    valid.append(args == ["demo", "reader", secret, {}])
+                    value = 12
+                else:
+                    valid.append(
+                        params["method"] == "execute_kw"
+                        and args[:4] == ["demo", 12, secret, "x.item"]
+                    )
+                    methods.append(args[4])
+                    kwargs = args[6]
+                    contexts.append(kwargs.get("context", {}))
+                    if args[4] == "search_count":
+                        value = 2
+                    elif args[4] == "fields_get":
+                        value = {"id": {"type": "integer"}, "company_id": {"type": "many2one"}}
+                    elif kwargs["order"] == "id desc":
+                        value = [{"id": 42}]
+                    else:
+                        value = [{"id": 42, "company_id": [3, "Example"]}]
+                result = {"jsonrpc": "2.0", "id": message["id"], "result": value}
+                response = json.dumps(result).encode()
+            else:
+                args, method = xmlrpc.client.loads(body)
+                methods.append(method)
+                valid.append(
+                    self.path == "/xmlrpc/2/object"
+                    and args[:5] == ("demo", 12, secret, "ir.attachment", "read")
+                    and args[6]["context"]["allowed_company_ids"] == [3]
+                )
+                rows = [{"id": 45, "datas": base64.b64encode(data).decode()}]
+                response = xmlrpc.client.dumps((rows,), methodresponse=True).encode()
+                if args[5][0] != [45]:
+                    response = response[:-30]
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            source = NativeOdooRpc(url + "/jsonrpc", "demo", "reader", secret)
+            assert source.uid == 12
+            assert source.read(
+                "x.item", "search_count", [[]], company=3, context={"lang": "en_US"}
+            ) == 2
+            assert contexts[0]["allowed_company_ids"] == [3]
+            assert contexts[0]["active_test"] is False and contexts[0]["lang"] == "en_US"
+            with pytest.raises(SourceError):
+                source.read("x.item", "create", [{}])
+            with pytest.raises(SourceError):
+                source.read("x.item", "read", [[1]], company=3, context={"allowed_company_ids": [4]})
+            chunks = []
+            source.download(45, chunks.append, company=3)
+            assert len(chunks) > 1 and b"".join(chunks) == data
+            with pytest.raises(SourceError):
+                source.download(46, lambda _: None, company=3)
+            assert methods == ["authenticate", "search_count", "execute_kw", "execute_kw"]
+
+            monkeypatch.setenv("DEMO_RPC_LOGIN", "reader")
+            monkeypatch.setenv("DEMO_RPC_PASSWORD", secret)
+            config = {
+                "type": "odoo-rpc", "url": url, "database": "demo",
+                "login_env": "DEMO_RPC_LOGIN", "password_env": "DEMO_RPC_PASSWORD",
+                "context": {"allowed_company_ids": [3]},
+            }
+            reader = open_source(config, tmp_path).for_company(3)
+            assert list(reader.rows("x.item", ["id"])) == [{"id": 42}]
+            assert methods[4:] == ["authenticate", "fields_get", "search_read", "search_read"]
+            assert all(valid)
+        finally:
+            server.shutdown()
+            thread.join()

@@ -273,3 +273,72 @@ class NativeOdooSource(NativeSource):
             raise SourceError(
                 "Invalid binary field returned by native connector"
             ) from None
+
+
+class NativeOdooRpc:
+    """Read-only bridge for existing operators with per-instance credentials."""
+
+    def __init__(self, url, database, login, password):
+        self.path = executable(SourceError)
+        if not self.path:
+            raise SourceError("Odoo RPC requires the native connector")
+        self.url, self.db, self.secret = url, database, password
+        self._config = {
+            "type": "odoo-rpc",
+            "url": url,
+            "database": database,
+            "password_env": "ERP_MIGRATION_RPC_PASSWORD",
+        }
+        login_env = "ERP_MIGRATION_RPC_LOGIN"
+        self.uid = _one(
+            self.path,
+            {"config": {**self._config, "login_env": login_env}, "operation": "rpc_check"},
+            env={**os.environ, self._config["password_env"]: password, login_env: login},
+        )
+        if type(self.uid) is not int or self.uid < 1:
+            raise SourceError("Invalid Odoo authentication response")
+        self._config["uid_env"] = "ERP_MIGRATION_RPC_UID"
+
+    def _environment(self):
+        return {
+            **os.environ,
+            self._config["uid_env"]: str(self.uid),
+            self._config["password_env"]: self.secret,
+        }
+
+    def read(self, model, method, args=None, *, company=None, context=None, **kwargs):
+        if company is not None and (type(company) is not int or company <= 0):
+            raise SourceError("Invalid company")
+        request = {
+            "operation": "rpc_read",
+            "config": self._config,
+            "company": company,
+            "entity": model,
+            "field": method,
+            "body": {
+                "args": [] if args is None else args,
+                "kwargs": {**kwargs, "context": {} if context is None else context},
+            },
+        }
+        return _one(self.path, request, env=self._environment())
+
+    def download(self, sid, output, *, company=None):
+        """Write provisional bytes. Publish only after this method returns normally."""
+        request = {
+            "operation": "stream_binary",
+            "config": self._config,
+            "company": company,
+            "entity": "ir.attachment",
+            "key": sid,
+            "field": "datas",
+        }
+        stream = _stream(self.path, request, env=self._environment())
+        try:
+            for block in stream:
+                try:
+                    chunk = base64.b64decode(block, validate=True)
+                except (TypeError, ValueError):
+                    raise SourceError(_INCOMPLETE) from None
+                output(chunk)
+        finally:
+            stream.close()

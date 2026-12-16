@@ -22,7 +22,9 @@ impl Request {
     pub fn check_extract(&self) -> Result<(), String> {
         if !matches!(
             self.config["type"].as_str(),
-            Some("file" | "odoo-postgres" | "odoo-mcp" | "sap" | "dynamics" | "oracle")
+            Some(
+                "file" | "odoo-postgres" | "odoo-rpc" | "odoo-mcp" | "sap" | "dynamics" | "oracle"
+            )
         ) || self.operation != "rows"
             || self.allow_write
             || self.entity.trim().is_empty()
@@ -88,7 +90,7 @@ pub fn extract_csv(
         .map_err(write_error)?;
     let mut count = 0_u64;
     progress(count)?;
-    execute(req, &mut |row| {
+    let mut append = |row: Value| {
         for field in &req.fields {
             let cell = row
                 .get(field)
@@ -103,7 +105,12 @@ pub fn extract_csv(
         writer.write_record(None::<&str>).map_err(write_error)?;
         count += 1;
         progress(count)
-    })?;
+    };
+    if matches!(req.config["type"].as_str(), Some("odoo-mcp" | "odoo-rpc")) {
+        odoo::run(req, &mut append, true)?;
+    } else {
+        execute(req, &mut append)?;
+    }
     writer
         .flush()
         .map_err(csv::Error::from)

@@ -71,7 +71,7 @@ def _schema(sources, config, target, companies, operation, graph):
             if (
                 "company_id" in fields
                 and "company_field" not in e
-                and config["source"].get("type") in ("odoo-mcp", "odoo-postgres")
+                and config["source"].get("type") in ("odoo-mcp", "odoo-postgres", "odoo-rpc")
             ):
                 raise MigrationError(
                     f"{alias}: set company_field to distinguish shared and company-specific Odoo rows"

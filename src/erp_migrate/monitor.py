@@ -12,6 +12,7 @@ from . import engine, mapping
 _SOURCES = {
     "odoo-postgres": "Odoo",
     "odoo-mcp": "Odoo",
+    "odoo-rpc": "Odoo",
     "sap": "SAP",
     "oracle": "Oracle",
     "dynamics": "Dynamics",

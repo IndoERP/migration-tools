@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 mod mcp;
 #[path = "odoo_postgres.rs"]
 mod pg;
+#[path = "odoo_rpc.rs"]
+mod rpc;
 #[path = "odoo_transport.rs"]
 mod transport;
 
@@ -26,7 +28,7 @@ impl Request {
     /// An empty list means the request has no company filter.
     pub fn odoo_scope(&self) -> Result<Option<Vec<i64>>> {
         match self.config["type"].as_str() {
-            Some("odoo-mcp") => mcp::scope(self).map(Some),
+            Some("odoo-mcp" | "odoo-rpc") => mcp::scope(self).map(Some),
             Some("odoo-postgres") => pg::scope(self).map(Some),
             _ => Ok(None),
         }
@@ -140,6 +142,10 @@ pub fn execute(
     req: &Request,
     emit: &mut dyn FnMut(Value) -> std::result::Result<(), String>,
 ) -> std::result::Result<(), String> {
+    run(req, emit, false)
+}
+
+pub(super) fn run(req: &Request, emit: &mut Emit<'_>, snapshot: bool) -> Result<()> {
     page_size(&req.config)?;
     if let Some(entities) = req.config.get("entities")
         && entities
@@ -151,6 +157,8 @@ pub fn execute(
         return Err(SOURCE.into());
     }
     match req.operation.as_str() {
+        "rpc_check" if req.config["type"] == "odoo-rpc" => {}
+        "rpc_read" if req.config["type"] == "odoo-rpc" && model(&req.entity) => {}
         "list_entities" | "module_inventory" => {}
         "discover" | "rows" | "rows_matching" | "read_binary" if model(&req.entity) => {
             if req.operation == "rows_matching" || req.operation == "read_binary" {
@@ -178,7 +186,7 @@ pub fn execute(
     }
     match req.config["type"].as_str() {
         Some("odoo-postgres") => pg::execute(req, emit),
-        Some("odoo-mcp") => mcp::execute(req, emit),
+        Some("odoo-mcp" | "odoo-rpc") => mcp::execute(req, emit, snapshot),
         _ => Err(SOURCE.into()),
     }
 }

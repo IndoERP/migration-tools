@@ -7,6 +7,7 @@ use url::Url;
 mod enterprise;
 mod files;
 mod odoo;
+mod odoo_xml;
 mod originals;
 mod target;
 
@@ -100,7 +101,8 @@ pub fn execute(
     match req.config["type"].as_str() {
         Some("file") => files::execute(req, emit),
         Some("sap" | "oracle" | "dynamics") => enterprise::execute(req, emit),
-        Some("odoo-mcp" | "odoo-postgres") => odoo::execute(req, emit),
+        Some("odoo-rpc") if req.operation == "stream_binary" => odoo_xml::execute(req, emit),
+        Some("odoo-mcp" | "odoo-postgres" | "odoo-rpc") => odoo::execute(req, emit),
         Some("erpforall")
             if matches!(
                 req.operation.as_str(),
