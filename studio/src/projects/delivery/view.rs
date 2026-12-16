@@ -21,6 +21,14 @@ const REVIEW: [(&str, &str); 4] = [
     ("map", "Replay mapping"),
     ("check-circle", "Compare output"),
 ];
+const REHEARSAL: [(&str, &str); 6] = [
+    ("archive", "Selection"),
+    ("database", "Live source"),
+    ("filter", "Target rules"),
+    ("layers", "Local copy"),
+    ("shield", "Run QA"),
+    ("check-circle", "Reconcile"),
+];
 
 fn review_summary(ui: &mut Ui, m: &Meter) {
     let totals = m.totals();
@@ -50,7 +58,9 @@ fn track(ui: &mut Ui, m: &Meter, archive: bool) {
         review_summary(ui, m);
         return;
     }
-    let labels = if m.opening {
+    let labels = if m.rehearsal {
+        &REHEARSAL[..]
+    } else if m.opening {
         &OPENING[..]
     } else if archive {
         &REVIEW[..]
@@ -115,7 +125,18 @@ fn track(ui: &mut Ui, m: &Meter, archive: bool) {
             heading(13.),
             tint,
         );
-        let value = if archive && !m.opening && i == 0 && elapsed.is_some() {
+        let value = if m.rehearsal && elapsed.is_some() && i == 3 && x.count > 0 {
+            format!("{:.1} MiB", x.count as f64 / 1_048_576.)
+        } else if m.rehearsal && x.count == 0 && elapsed.is_some() {
+            if x.failed {
+                "Stopped"
+            } else if running {
+                "Checking"
+            } else {
+                "Verified"
+            }
+            .to_owned()
+        } else if archive && !m.opening && i == 0 && elapsed.is_some() {
             if x.failed {
                 "Stopped"
             } else if running {
@@ -413,6 +434,11 @@ fn target(ui: &mut Ui, label: &str, endpoint: &erp_migration_connectors::deliver
 impl Delivery {
     fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
         if self.running() {
+            if lock(&self.meter).rehearsal {
+                ui.spinner();
+                ui.label("Waiting for the operator to finish and clean up safely…");
+                return;
+            }
             let stop = &self.task.as_ref().unwrap().stop;
             if stop.load(Ordering::Relaxed) {
                 ui.colored_label(GOLD, "Stopping at a safe boundary…");
@@ -433,7 +459,11 @@ impl Delivery {
                 {
                     self.start(Action::Review(false));
                 }
-                if tool(ui, "layers", "Check all", false).clicked() {
+                if tool(ui, "layers", "Check all", false)
+                    .on_hover_text("Check all workflows (Ctrl/Cmd+B)")
+                    .clicked()
+                    || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B))
+                {
                     self.start(Action::Review(true));
                 }
                 if tool(ui, "shield", "Migration status", false)
@@ -558,7 +588,7 @@ impl Delivery {
                             .inner
                             .clicked()
                             && let Some(path) = rfd::FileDialog::new()
-                                .add_filter("SQLite ledger", &["sqlite", "sqlite3", "db"])
+                                .add_filter("SQLite ledger or acceptance controls", &["sqlite", "sqlite3", "db","json"])
                                 .pick_file()
                         {
                             self.inspect(path);
@@ -615,8 +645,16 @@ impl Delivery {
                 }
             }
         }
+        if !busy && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.confirm_rehearsal {
+                self.confirm_rehearsal = false;
+            } else if self.confirm.is_none() && ui.ctx().memory(|m| m.focused().is_none()) {
+                return true;
+            }
+        }
         let setup = self.setup.as_ref().unwrap();
         let archive = setup.archive;
+        let rehearsal = setup.rehearsal && archive;
         // Do not hold the progress lock while painting or opening file dialogs.
         let snapshot = lock(&self.meter).clone();
         let title = if snapshot.opening {
@@ -635,7 +673,7 @@ impl Delivery {
             egui::Frame::NONE.inner_margin(Margin::symmetric(24,20)).show(ui,|ui|{
                 ui.set_min_width(if archive{650.}else{870.});
                 ui.set_width(ui.available_width().max(ui.min_size().x));
-                caption(ui,if archive{"OFFLINE REVIEW    /    SAVED EVIDENCE"}else{"DELIVERY    /    SAVED WORKFLOW"});
+                caption(ui,if rehearsal{"WORKFLOW    /    ISOLATED REHEARSAL"}else if archive{"OFFLINE REVIEW    /    SAVED EVIDENCE"}else{"DELIVERY    /    SAVED WORKFLOW"});
                 ui.add(Label::new(RichText::new(title).font(heading(24.))).truncate());
                 ui.add_space(9.);
                 ui.horizontal_wrapped(|ui|self.controls(ui,archive,file,index));
@@ -651,7 +689,13 @@ impl Delivery {
                         }else if let Some(i)=m.active{
                             let x=m.metrics[i];
                             let rate=x.count as f64 / x.since.map(|v|v.elapsed().as_secs_f64()).unwrap_or_default().max(0.001);
-                            ui.colored_label(MINT,format!("{} rows    ·    {} rows/s    ·    {:.1} s",num(x.count),num(rate as u64),start.elapsed().as_secs_f32()));
+                            if m.rehearsal && i==3 && x.count>0{
+                                ui.colored_label(MINT,format!("Local copy    ·    {:.1} MiB    ·    {:.1} s",x.count as f64 / 1_048_576.,start.elapsed().as_secs_f32()));
+                            }else if m.rehearsal && x.count==0 {
+                                ui.colored_label(MINT,format!("{}    ·    {:.1} s",REHEARSAL[i].1,start.elapsed().as_secs_f32()));
+                            }else{
+                                ui.colored_label(MINT,format!("{} rows    ·    {} rows/s    ·    {:.1} s",num(x.count),num(rate as u64),start.elapsed().as_secs_f32()));
+                            }
                         }else{ui.horizontal(|ui|{ui.spinner();ui.colored_label(MINT,"Checking inputs…");});}
                     }
                     if let Some(text)=&self.notice{
@@ -665,6 +709,26 @@ impl Delivery {
                     if reviewing && !m.reports.is_empty(){reports(ui,self.setup.as_ref().unwrap(),m,&mut self.list);}
                 }
                 self.gate(ui);
+                if rehearsal && !snapshot.opening {
+                    ui.add_space(10.);
+                    frame().corner_radius(8).show(ui,|ui|{
+                        ui.set_width(ui.available_width());
+                        caption(ui,"LIVE CHECKS    /    LOCAL QA");
+                        ui.label("Read the source and destination again. QA runs in a disposable copy with background jobs off.");
+                        ui.add_space(6.);
+                        ui.add_enabled_ui(!busy, |ui|ui.horizontal_wrapped(|ui|{
+                            if self.confirm_rehearsal {
+                                ui.colored_label(GOLD, "Create a local copy and test the selected changes?");
+                                if tool(ui,"shield","Confirm local QA",true).on_hover_text("Confirm local QA (Ctrl/Cmd+Enter)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::Enter))){self.rehearse(true);}
+                                if button(ui,"Cancel",false).clicked(){self.confirm_rehearsal=false;}
+                            } else {
+                                if tool(ui,"database","Check live data",false).on_hover_text("Check live data (Ctrl/Cmd+L)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::L))){self.rehearse(false);}
+                                if tool(ui,"play","Run local QA",true).on_hover_text("Review local QA request (Ctrl/Cmd+R)").clicked() || (!self.running() && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::R))){self.confirm_rehearsal=true;}
+                            }
+                        }));
+                    });
+                    return;
+                }
                 ui.add_space(10.);
                 frame().corner_radius(8).show(ui,|ui|{
                     ui.set_width(ui.available_width());
@@ -716,16 +780,14 @@ fn read_report(path: &Path) -> Result<serde_json::Value, String> {
     erp_migration_connectors::report::parse(&bytes)
 }
 fn read_config(path: &Path) -> Result<serde_json::Value, String> {
-    let err = "Select a resolved cutover JSON file up to 4 MiB.";
+    let err = "Select a resolved cutover JSON file up to 64 MiB.";
     if !path
         .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)
+        .is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024 * 1024)
     {
         return Err(err.into());
     }
-    let data: serde_json::Value =
-        serde_json::from_slice(&fs::read(path).map_err(|_| err)?).map_err(|_| err)?;
-    Ok(data)
+    erp_migration_connectors::report::parse(&fs::read(path).map_err(|_| err)?)
 }
 fn check_cutover(path: &Path) -> Result<String, String> {
     let data = read_config(path)?;
@@ -762,6 +824,7 @@ mod tests {
             index: 0,
             archive: true,
             verifier: true,
+            rehearsal: false,
             titles: (1..=65).map(|i| format!("Example {i}")).collect(),
         };
         let m = Meter {

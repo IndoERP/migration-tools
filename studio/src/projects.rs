@@ -869,8 +869,30 @@ fn workflow_group(w: &Workflow, group_by: usize) -> &str {
     }
 }
 
+fn step_workflow(b: &mut Board, rows: &[usize], forward: bool) {
+    let Some(at) = rows.iter().position(|&i| i == b.selected) else {
+        return;
+    };
+    let next = if forward {
+        at + 1
+    } else {
+        at.saturating_sub(1)
+    };
+    if let Some(&i) = rows.get(next) {
+        b.selected = i;
+        b.pager.reveal(next);
+    }
+}
+
 fn workflow_list(ui: &mut Ui, b: &mut Board, height: f32) -> (bool, bool) {
     let rows = workflow_indices(b);
+    if ui.is_enabled() && ui.ctx().memory(|m| m.focused().is_none()) {
+        for (key, forward) in [(Key::J, true), (Key::K, false)] {
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                step_workflow(b, &rows, forward);
+            }
+        }
+    }
     let range = b.pager.range(ui, rows.len());
     let visible = &rows[range.clone()];
     if let Some(&first) = visible.first()
@@ -1007,8 +1029,9 @@ fn details(ui: &mut Ui, b: &Board, height: f32, action: &mut Option<Action>, dir
                     tool(ui, "output", "ERP delivery", false)
                 })
                 .inner
-                .on_hover_text("Review the saved workflow and its delivery checkpoints")
+                .on_hover_text("Review delivery checkpoints (Ctrl/Cmd+D). Select next or previous with Ctrl/Cmd+J or K.")
                 .clicked()
+                || (!dirty && row.problem.is_none() && ui.is_enabled() && ui.ctx().memory(|m|m.focused().is_none()) && ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::D)))
             {
                 *action = Some(Action::Delivery);
             }
@@ -1153,6 +1176,21 @@ mod tests {
         };
         assert!(hub.start(false, false).is_err());
         assert!(hub.run.is_none());
+    }
+
+    #[test]
+    fn keyboard_navigation_follows_display_order_and_stops_at_edges() {
+        let mut studio = Studio::new();
+        let b = studio.projects.current.as_mut().unwrap();
+        b.selected = 1;
+        step_workflow(b, &[1, 0], true);
+        assert_eq!(b.selected, 0);
+        step_workflow(b, &[1, 0], true);
+        assert_eq!(b.selected, 0);
+        step_workflow(b, &[1, 0], false);
+        assert_eq!(b.selected, 1);
+        step_workflow(b, &[], true);
+        assert_eq!(b.selected, 1);
     }
 
     #[test]

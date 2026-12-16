@@ -29,6 +29,7 @@ pub(super) struct Delivery {
     verified: bool,
     confirm: Option<Mode>,
     challenge: String,
+    confirm_rehearsal: bool,
 }
 struct Setup {
     file: PathBuf,
@@ -36,6 +37,7 @@ struct Setup {
     titles: Vec<String>,
     archive: bool,
     verifier: bool,
+    rehearsal: bool,
 }
 impl Setup {
     fn read(file: &Path, index: usize) -> Result<Self, String> {
@@ -58,6 +60,7 @@ impl Setup {
             titles,
             archive: pipeline::review_only(file),
             verifier: reviewer::Reviewer::load(file).is_some(),
+            rehearsal: reviewer::Reviewer::load(file).is_some_and(|r| r.permits(index)),
         })
     }
 }
@@ -84,6 +87,7 @@ struct Report {
 }
 #[derive(Clone, Default)]
 struct Meter {
+    rehearsal: bool,
     opening: bool,
     metrics: [Metric; 6],
     active: Option<usize>,
@@ -209,6 +213,7 @@ impl Delivery {
         }
         self.notice = None;
         self.confirm = None;
+        self.confirm_rehearsal = false;
         self.challenge.clear();
         let meter = self.meter.clone();
         lock(&meter).begin(action);
@@ -222,6 +227,7 @@ impl Delivery {
         });
     }
     fn reset(&mut self) {
+        self.confirm_rehearsal = false;
         self.packet = None;
         self.recipe = None;
         self.verified = false;
@@ -231,10 +237,22 @@ impl Delivery {
         self.meter = Live::default();
     }
     fn inspect(&mut self, path: PathBuf) {
-        self.spawn(None,move |_,_|{
-            let s=legacy::inspect(&path)?;
-            let text=format!("SQLite   ·   {} verified   ·   {} archived   ·   {} unresolved   ·   {} in flight   ·   {} incomplete or unproven runs",num(s.verified),num(s.archived),num(s.unresolved),num(s.in_flight),num(s.incomplete));
-            if s.unresolved>0 || s.in_flight>0 || s.incomplete>0 {Err(text)}else{Ok((text,None))}
+        self.spawn(None, move |_, stop| {
+            let s = legacy::inspect_with_cancel(&path, stop)?;
+            if s.blocked() {
+                Err(s.message())
+            } else {
+                Ok((s.message(), None))
+            }
+        });
+    }
+    fn rehearse(&mut self, run: bool) {
+        let Some(setup) = &self.setup else { return };
+        let (file, index) = (setup.file.clone(), setup.index);
+        self.spawn(None, move |meter, stop| {
+            let verifier = reviewer::Reviewer::load(&file).ok_or("Operator unavailable.")?;
+            lock(meter).rehearsal = true;
+            Ok((verifier.rehearse(index, run, meter, stop)?, None))
         });
     }
     fn start(&mut self, action: Action) {

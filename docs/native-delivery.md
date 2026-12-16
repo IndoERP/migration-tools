@@ -77,6 +77,16 @@ Choose **Run QA** and type the local database name. If the profile also specifie
 
 A historical namespace, snapshot or generation change invalidates the QA receipt even if the exported bytes are identical. For a mixed batch, Studio records which rows already existed and their identity digest before loading the missing rows. Older pending attempts without sufficient identity evidence stop for manual inspection. Freeze concurrent imports to the same external IDs for the entire run. The checkpoint lock covers one directory and the ERP load operation can update an ID created concurrently elsewhere.
 
+## Isolated QA for a saved selection
+
+In the project, press Ctrl/Cmd+J or K to select the next or previous workflow in the filtered order. Ctrl/Cmd+D opens **ERP delivery**. Ctrl/Cmd+B checks all saved evidence offline. See [checkpoint checks](native-checkpoints.md) for ledger and cutover coverage.
+
+An operator can opt specific review workflows into a local rehearsal. Only install a trusted reviewer. In the private, owner-only file `~/.config/erp-migration-studio/reviewer.json`, set `project` and `executable` to absolute paths, `sha256` to the executable digest and `local_qa_workflows` to a list of one-based workflow numbers. Omitting the list keeps all review workflows offline. A project cannot register an executable. The reviewer must independently pin the selected workflow, its inputs, the source and the disposable environment.
+
+1. **Check live data** (Ctrl/Cmd+L) calls `refresh` with the project path and zero-based workflow index. It may read live systems. Confirm the scope and number of eligible records.
+2. **Run local QA** (Ctrl/Cmd+R) opens a separate confirmation. Escape cancels. **Confirm local QA** (Ctrl/Cmd+Enter) calls `rehearse` for that selection. Keep Studio open while the reviewer creates, tests and removes its private local copy. The copy counter tracks compressed bytes transferred. The reviewer must keep background jobs and outbound mail disabled.
+3. Studio requires a successful process exit and a final progress event with a positive count, all candidates verified and none held. The final stage is `target` for a live check and `receipt` for a completed rehearsal. The latter must follow read-back and cleanup. If the process stops, inspect the private attempt record before any further action. This panel has no action to apply a rehearsal to a shared database.
+
 ## Offline report checks
 
 In **ERP delivery**, choose **Check report** and open a single JSON file of up to 64 MiB. Keep it private. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.

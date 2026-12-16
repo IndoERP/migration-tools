@@ -12,6 +12,8 @@ pub(super) struct Reviewer {
     project: PathBuf,
     executable: PathBuf,
     sha256: String,
+    #[serde(default)]
+    local_qa_workflows: Vec<usize>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +85,33 @@ fn private(path: &Path, limit: u64) -> bool {
     meta.is_file() && meta.len() <= limit
 }
 impl Reviewer {
+    pub(super) fn permits(&self, index: usize) -> bool {
+        self.local_qa_workflows.contains(&(index + 1))
+    }
+
+    pub(super) fn rehearse(
+        &self,
+        index: usize,
+        run: bool,
+        meter: &Live,
+        cancel: &AtomicBool,
+    ) -> Result<String, String> {
+        self.check()?;
+        if !self.permits(index) || cancel.load(Ordering::Relaxed) {
+            return Err("No local rehearsal registered for this workflow.".into());
+        }
+        let mut cmd = self.command(if run { "rehearse" } else { "refresh" })?;
+        // Never terminate an operator while its private copy is being closed.
+        let mut child = cmd.arg(index.to_string()).spawn().map_err(|_| FAIL)?;
+        let reader = BufReader::new(child.stdout.take().ok_or(FAIL)?);
+        let result = rehearsal_stream(reader, run, meter);
+        let exit = child.wait().map_err(|_| FAIL)?;
+        let summary = result?;
+        if !exit.success() {
+            return Err(FAIL.into());
+        }
+        Ok(summary)
+    }
     pub(super) fn load(file: &Path) -> Option<Self> {
         let path = std::env::home_dir()?.join(".config/erp-migration-studio/reviewer.json");
         if !private(&path, 16384) {
@@ -110,6 +139,7 @@ impl Reviewer {
     fn command(&self, action: &str) -> Result<Command, String> {
         let mut cmd = Command::new(&self.executable);
         cmd.env_clear();
+        cmd.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
         if let Some(home) = std::env::home_dir() {
             cmd.env("HOME", home);
         }
@@ -170,6 +200,7 @@ impl Reviewer {
                     "reconcile" => (3, "Check saved output"),
                     "attempted" => (3, "Prior QA attempt"),
                     "superseded" => (3, "Newer selection exists"),
+                    "awaiting_qa" => (3, "Needs local QA"),
                     _ => return Err(FAIL.into()),
                 };
                 lock(live).tick(stage, event.done, event.total);
@@ -225,9 +256,87 @@ impl Reviewer {
     }
 }
 
+fn rehearsal_stream(mut reader: impl BufRead, run: bool, meter: &Live) -> Result<String, String> {
+    let mut line = Vec::new();
+    let mut summary = None;
+    loop {
+        line.clear();
+        if reader
+            .by_ref()
+            .take(4097)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| FAIL)?
+            == 0
+        {
+            break;
+        }
+        if line.len() > 4096 || !line.ends_with(b"\n") || summary.is_some() {
+            return Err(FAIL.into());
+        }
+        let e: Event = serde_json::from_slice(&line).map_err(|_| FAIL)?;
+        let (stage, detail) = match e.stage.as_str() {
+            "provenance" | "rules" | "mapping" | "reconcile" | "awaiting_qa" => (0, "Selection"),
+            "source" | "snapshot" => (1, "Live source"),
+            "target" => (2, "Destination checks"),
+            "runtime" | "cluster" | "server" => (3, "Local environment"),
+            "precheck" | "units" | "write" => (4, "Local QA"),
+            "verify" | "cleanup" | "receipt" => (5, "Reconciliation"),
+            _ => return Err(FAIL.into()),
+        };
+        lock(meter).tick(stage, e.done, e.total);
+        match e.status.as_str() {
+            "running" => (),
+            "stopped" => {
+                return Err(format!(
+                    "{detail} stopped. Check the operator record before continuing."
+                ));
+            }
+            "reviewed"
+                if e.stage == if run { "receipt" } else { "target" }
+                    && e.done > 0
+                    && e.ready == e.done
+                    && e.total == e.done
+                    && e.hold == 0 =>
+            {
+                summary = Some(if run {
+                    format!(
+                        "{} verified in local QA   ·   Local copy removed   ·   Destination unchanged",
+                        num(e.done)
+                    )
+                } else {
+                    format!(
+                        "{} candidates checked against live data   ·   Read only   ·   Local QA still required",
+                        num(e.done)
+                    )
+                });
+            }
+            _ => return Err(FAIL.into()),
+        }
+    }
+    summary.ok_or_else(|| FAIL.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_checks_do_not_authorize_or_report_qa() {
+        let m = Live::default();
+        let preview=b"{\"stage\":\"target\",\"done\":7,\"ready\":7,\"total\":7,\"hold\":0,\"status\":\"reviewed\"}\n";
+        assert!(rehearsal_stream(&preview[..], false, &m).is_ok());
+        assert!(rehearsal_stream(&preview[..], true, &m).is_err());
+        let full = String::from_utf8_lossy(preview).replace("target", "receipt");
+        assert!(rehearsal_stream(full.as_bytes(), true, &m).is_ok());
+        assert!(
+            rehearsal_stream(
+                full.replace("\"done\":7", "\"done\":6").as_bytes(),
+                true,
+                &m
+            )
+            .is_err()
+        );
+        assert!(rehearsal_stream(full.repeat(2).as_bytes(), true, &m).is_err());
+    }
     #[test]
     fn pause_status_requires_a_consistent_complete_snapshot() {
         let valid = serde_json::json!({
