@@ -1,10 +1,10 @@
 # ERPForAll migration tools
 
-A Rust desktop studio and streaming CSV runner work alongside the Python CLI and local MCP server to move data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. Each project defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
+Migration Studio, its built-in read-only MCP server and the streaming CSV runner are native Rust applications. The separate Python migration engine moves data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. The load plan defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
 
 ## Design a migration
 
-Open [Migration Studio](docs/studio.md) to build a CSV job visually. Start with one of 16 standard models or a custom module. [Discover source metadata](docs/studio.md#discover-a-source) from PostgreSQL, Odoo JSON-RPC or a local backup and review field suggestions. Map the source columns, set field requirements and defaults, and validate all rows before publishing a new file. The [examples](examples/studio) include a contact directory and a custom model.
+Open [Migration Studio](docs/studio.md) to create a project, search its workflows and open any step directly on the canvas. Try the [three-workflow project](examples/studio/demo.studio.json) with the supplied CSVs. Validate all workflows, audit rejected rows or resume a local export using SHA-256 receipts. Start with one of 16 standard models or a custom module. [Discover source metadata](docs/studio.md#discover-a-source) from PostgreSQL, Odoo JSON-RPC or a local backup and review field suggestions. Map the source columns, set field requirements and defaults, and validate all rows before publishing a new file. The [examples](examples/studio) include a contact directory and a custom model.
 
 ```sh
 cargo install --locked --path studio
@@ -97,7 +97,9 @@ See [source adapters](docs/sources.md), [project schema and cutover](docs/cutove
 
 ## For agents
 
-The MCP server uses stdio. Set an absolute project path in the MCP client's configuration and pin the company when providing archive access. The example below is the server command and arguments, adaptable to the host client's MCP configuration.
+For a [Studio project or single job](docs/studio.md#connect-an-agent), choose **MCP** in the desktop app or launch `erp-migration-studio --mcp /absolute/path/demo.studio.json`. This read-only server runs over stdio without a window or Python. Agents can inspect workflow order, validate rows and audit rejects.
+
+The separate Python server for YAML migration plans uses stdio. Set an absolute project path in the MCP client's configuration and pin the company when providing archive access. The example below is the server command and arguments, adaptable to the host client's MCP configuration.
 
 ```sh
 erp-migrate-mcp --project /absolute/path/migration.yaml --company 1

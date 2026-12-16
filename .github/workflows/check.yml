@@ -32,3 +32,25 @@ jobs:
           cd "$RUNNER_TEMP/migration-tools-source"
           python -m pytest
           erp-migrate -p examples/cutover/prepare.yaml prepare-opening
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the Rust runner and desktop
+        run: |
+          for package in flow-core studio; do
+            cargo fmt --manifest-path "$package/Cargo.toml" --check
+            cargo clippy --locked --manifest-path "$package/Cargo.toml" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$package/Cargo.toml"
+            cargo build --locked --manifest-path "$package/Cargo.toml"
+            echo "$PWD/$package/target/debug" >> "$GITHUB_PATH"
+          done
+      - name: Check project receipts and the stdio client
+        run: |
+          python -m pip install '.[test]'
+          cp -R examples/studio "$RUNNER_TEMP/demo"
+          project="$RUNNER_TEMP/demo/demo.studio.json"
+          erp-migration-run --project "$project"
+          erp-migration-run --project "$project" --write
+          erp-migration-run --project "$project" --write --resume
+          python -m pytest tests/test_studio.py tests/test_studio_mcp.py
