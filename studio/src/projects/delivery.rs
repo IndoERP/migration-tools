@@ -93,6 +93,12 @@ struct SourceProgress {
     total: u32,
     records: u64,
 }
+#[derive(Clone, Copy)]
+struct SourceSummary {
+    models: u64,
+    records: u64,
+    changes: Option<[u64; 3]>,
+}
 #[derive(Clone, Default)]
 struct Meter {
     domains: Vec<domains::Counts>,
@@ -101,6 +107,7 @@ struct Meter {
     record_progress: Option<(u64, u64)>,
     checking: Option<(usize, usize)>,
     source_check: Option<SourceProgress>,
+    source_summary: Option<SourceSummary>,
     operator: Option<Operation>,
     opening: bool,
     metrics: [Metric; 6],

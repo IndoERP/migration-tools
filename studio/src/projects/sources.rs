@@ -197,12 +197,7 @@ impl Sources {
         let dialog=Modal::new(Id::unique("source-snapshot")).show(ctx,|ui|{
             ui.set_width(620.);
             ui.spacing_mut().item_spacing.y=11.;
-            ui.horizontal(|ui|{
-                ui.label(RichText::new("Source connectors").font(heading(19.)));
-                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if self.task.is_none(){close=tool(ui,"close","",false).on_hover_text("Close").clicked();}
-                });
-            });
+            close = dialog_header(ui,"database","Source connectors",self.task.is_none());
             ui.colored_label(DIM,"Odoo PostgreSQL  /  RPC  /  MCP  /  CSV & XLSX  /  SAP  /  Oracle  /  Dynamics");
             ui.separator();
             if let Some(t)=&self.task{

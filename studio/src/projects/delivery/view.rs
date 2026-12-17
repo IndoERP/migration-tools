@@ -102,35 +102,50 @@ fn business_results(ui: &mut Ui, m: &Meter) {
         },
     );
     ui.add_space(4.);
-    ui.horizontal_wrapped(|ui| {
-        for r in &m.domains {
-            let label = domains::ONLINE
-                .iter()
-                .filter(|_| m.online.is_some())
-                .chain(domains::CHECKS.iter())
-                .find(|(key, _)| *key == r.domain)
-                .unwrap()
-                .1;
-            frame().corner_radius(8).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width(if r.inbox.is_some() { 218. } else { 152. });
-                    ui.label(RichText::new(label).color(TEXT).strong());
-                    let (value, color) = if r.exceptions > 0 {
-                        (
-                            format!("{} of {} differ", num(r.exceptions), num(r.processed)),
-                            GOLD,
-                        )
-                    } else {
-                        (format!("{} checked", num(r.processed)), SUCCESS)
-                    };
-                    ui.colored_label(color, value);
+    let capacity = (ui.available_width() / 238.).floor().clamp(1., 4.) as usize;
+    let rows = m.domains.len().div_ceil(capacity);
+    for group in m.domains.chunks(m.domains.len().div_ceil(rows)) {
+        let with_mail = group.iter().any(|r| r.inbox.is_some());
+        ui.columns(group.len(), |cells| {
+            for (cell, r) in cells.iter_mut().zip(group) {
+                let label = domains::ONLINE
+                    .iter()
+                    .filter(|_| m.online.is_some())
+                    .chain(domains::CHECKS.iter())
+                    .find(|(key, _)| *key == r.domain)
+                    .unwrap()
+                    .1;
+                let tint = if r.exceptions > 0 { GOLD } else { SUCCESS };
+                frame().corner_radius(8).show(cell, |ui| {
+                    ui.set_width(ui.available_width());
+                    if with_mail {
+                        ui.set_min_height(55.);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        icon_tile(
+                            ui,
+                            if r.exceptions > 0 {
+                                "alert"
+                            } else {
+                                "check-circle"
+                            },
+                            tint,
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(label).font(heading(14.)));
+                            ui.colored_label(DIM, format!("{} checked", num(r.processed)));
+                        });
+                        if r.exceptions > 0 {
+                            badge(ui, &format!("{} differ", num(r.exceptions)), tint);
+                        }
+                    });
                     if let (Some(a), Some(b)) = (r.inbox, r.outbox) {
                         ui.small(format!("Inbox {}   ·   Outbox {}", num(a), num(b)));
                     }
                 });
-            });
-        }
-    });
+            }
+        });
+    }
     for r in &m.domains {
         if let (Some(readiness), Some(candidates)) = (&r.readiness, r.candidates) {
             ui.add_space(8.);
@@ -640,6 +655,56 @@ fn reports(ui: &mut Ui, setup: &Setup, m: &Meter, list: &mut ReportList) {
     });
 }
 
+fn action_row(ui: &mut Ui, name: &str, icon: &str, color: Color32, buttons: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            vec2(124., 32.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(124.);
+                icon_tile(ui, icon, color);
+                ui.add_space(3.);
+                ui.label(RichText::new(name).font(heading(13.5)));
+            },
+        );
+        ui.horizontal_wrapped(buttons);
+    });
+}
+
+fn source_results(ui: &mut Ui, source: SourceSummary) {
+    frame().corner_radius(9).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            icon_tile(ui, "check-circle", SUCCESS);
+            ui.add_space(3.);
+            ui.label(RichText::new("Source verified").font(heading(16.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                badge(ui, "Read only", BLUE);
+                ui.colored_label(DIM, "Project scope");
+            });
+        });
+        ui.add_space(10.);
+        let mut fields = vec![("Models",source.models,TEXT), ("Records",source.records,TEXT)];
+        if let Some([entered, changed, missing])=source.changes {
+            fields.extend([
+                ("Newly visible", entered, SUCCESS),
+                ("Changed", changed, BLUE),
+                ("No longer visible", missing, if missing>0 {GOLD} else {TEXT}),
+            ]);
+        }
+        egui::Frame::NONE.fill(SUBTLE).inner_margin(Margin::symmetric(4,12)).corner_radius(6).show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            counters(ui,&fields);
+        });
+        ui.add_space(5.);
+        ui.colored_label(DIM, match source.changes {
+            None => "Initial baseline saved. Run again to compare changes.",
+            Some([_,_,n]) if n>0 => "Compared with the previous snapshot. A record may leave the visible scope without being deleted.",
+            Some(_) => "Compared with the previous source snapshot.",
+        });
+    });
+}
+
 fn target(ui: &mut Ui, label: &str, endpoint: &erp_migration_connectors::delivery::Endpoint) {
     caption(ui, label);
     ui.label(format!(
@@ -669,14 +734,12 @@ impl Delivery {
         let mut run = None;
         let panel = frame().corner_radius(8).stroke(Stroke::new(1., if confirming { GOLD } else { LINE })).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            caption(ui, if writable && !self.apply_started { "LIVE DESTINATION" } else { "DESTINATION    /    READ ONLY" });
-            ui.label(RichText::new(name).font(heading(16.)).color(GOLD));
-            ui.label(format!("Workflow {:02}   ·   {}", setup.index + 1, setup.titles[setup.index]));
-            if confirming {
-                ui.colored_label(GOLD, "Confirm a live write for this workflow. The operator must validate the matching QA receipt before applying changes.");
-            }
-            ui.add_space(6.);
-            ui.add_enabled_ui(enabled, |ui| ui.horizontal_wrapped(|ui| {
+            let live = writable && !self.apply_started;
+            let tint = if live { GOLD } else { BLUE };
+            let width = ui.available_width();
+            let stacked = confirming || width < 740.;
+            let mut buttons = |ui: &mut Ui| {
+                ui.add_enabled_ui(enabled, |ui| ui.horizontal_wrapped(|ui| {
                 if confirming {
                     if tool(ui, "cloud", "Confirm live write", true)
                         .on_hover_text("Confirm live write (Ctrl/Cmd+Shift+Enter)").clicked() || shortcut(ui, Key::Enter) {
@@ -697,6 +760,40 @@ impl Delivery {
                     }
                 }
             }));
+            };
+            let workflow = format!("Workflow {:02}   ·   {}",setup.index+1,setup.titles[setup.index]);
+            ui.horizontal(|ui|{
+                icon_tile(ui,"database",tint);
+                ui.add_space(3.);
+                ui.vertical(|ui|{
+                    let reserved = if stacked {0.} else if live {355.} else {175.};
+                    ui.set_width((ui.available_width()-reserved).max(220.));
+                    caption(ui,"DESTINATION");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(name).font(heading(16.)));
+                        badge(ui, if live {"Live destination"} else {"Read only"}, tint);
+                    });
+                    let detail = RichText::new(&workflow).color(DIM);
+                    if confirming {
+                        ui.add(Label::new(detail).wrap());
+                    } else {
+                        ui.add(Label::new(detail).truncate()).on_hover_text(&workflow);
+                    }
+                });
+                if !stacked {
+                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                        ui.horizontal(|ui| buttons(ui));
+                    });
+                }
+            });
+            if stacked {
+                if confirming {
+                    ui.add_space(5.);
+                    ui.colored_label(GOLD,"Confirm a live write for this workflow. The operator must validate the matching QA receipt before applying changes.");
+                }
+                ui.add_space(6.);
+                buttons(ui);
+            }
         });
         if !confirming && self.confirm_operator == Some(Operation::Apply) {
             panel.response.scroll_to_me(Some(Align::Center));
@@ -704,120 +801,72 @@ impl Delivery {
         run
     }
 
-    fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
-        if self.running() {
-            if lock(&self.meter).online.is_some() {
-                ui.spinner();
-                ui.label("Waiting for the operator to finish safely…");
-                return;
-            }
-            if lock(&self.meter).operator.is_some() {
-                ui.spinner();
-                ui.label("Waiting for the operator to finish safely…");
-                return;
-            }
-            let stop = &self.task.as_ref().unwrap().stop;
-            if stop.load(Ordering::Relaxed) {
-                ui.colored_label(GOLD, "Stopping at a safe boundary…");
-            } else if tool(ui, "stop", "Stop", false).clicked() {
-                stop.store(true, Ordering::Relaxed);
-            }
-            return;
+    fn primary_checks(&mut self, ui: &mut Ui, index: usize) {
+        if tool(
+            ui,
+            "play",
+            &format!("Check workflow {:02}", index + 1),
+            true,
+        )
+        .clicked()
+        {
+            self.start(Action::Review(false));
         }
-        if archive {
-            if self.setup.as_ref().unwrap().verifier.is_some() {
-                if tool(
-                    ui,
-                    "play",
-                    &format!("Check workflow {:02}", index + 1),
-                    true,
-                )
+        if tool(ui, "layers", "Check all", false)
+            .on_hover_text(
+                "Review every workflow and registered archive check offline (Ctrl/Cmd+B)",
+            )
+            .clicked()
+            || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B))
+        {
+            self.start(Action::Review(true));
+        }
+    }
+
+    fn offline_checks(&mut self, ui: &mut Ui, verifier: &reviewer::Reviewer, file: &Path) {
+        if !verifier.domain_checks.is_empty()
+            && tool(ui, "archive", "Archive checks", false)
+                .on_hover_text("Check historical evidence and rehearse recovery offline.")
                 .clicked()
-                {
-                    self.start(Action::Review(false));
-                }
-                if tool(ui, "layers", "Check all", false)
-                    .on_hover_text(
-                        "Review every workflow and registered archive check offline (Ctrl/Cmd+B)",
-                    )
-                    .clicked()
-                    || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B))
-                {
-                    self.start(Action::Review(true));
-                }
-                if let Some(verifier) = self.setup.as_ref().and_then(|s| s.verifier.clone()) {
-                    if !verifier.domain_checks.is_empty()
-                        && tool(ui, "shield", "Archive checks", false)
-                            .on_hover_text(
-                                "Check historical evidence and rehearse recovery offline.",
-                            )
-                            .clicked()
-                    {
-                        let verifier = verifier.clone();
-                        self.spawn(None, move |meter, stop| {
-                            Ok((verifier.archives(meter, stop)?, None))
-                        });
-                    }
-                    if verifier.domain_checks.iter().any(|key| key == "recovery")
-                        && tool(ui, "clock", "Recovery plan", false)
-                            .on_hover_text(
-                                "Count unfinished files and tickets without transferring data.",
-                            )
-                            .clicked()
-                    {
-                        let verifier = verifier.clone();
-                        self.spawn(None, move |_, _| Ok((verifier.recovery()?, None)));
-                    }
-                    if !verifier.destination_checks.is_empty() {
-                        let mut selected = None;
-                        ui.menu_button("Live checks", |ui| {
-                            for (key, label) in domains::ONLINE {
-                                if !verifier.destination_checks.iter().any(|id| id == key) {
-                                    continue;
-                                }
-                                let (action, hint) = if key == "qa" {
-                                    ("Run reconciliation QA".to_owned(), "Compare ledger and approval records in a local QA copy. No delivery or changes to the source or destination.")
-                                } else {
-                                    (format!("Verify {label}"), "Read records from the registered systems. No changes.")
-                                };
-                                let mut button=Button::new(action);
-                                if let Some((_,_,label))=CHECK_KEYS.iter().find(|(id,_,_)| *id==key) {
-                                    button=button.shortcut_text(*label);
-                                }
-                                if ui.add(button).on_hover_text(hint).clicked() {
-                                    ui.close();
-                                    selected=Some(key);
-                                }
-                            }
-                        });
-                        if selected.is_none()
-                            && self.confirm_operator.is_none()
-                            && self.confirm.is_none()
-                        {
-                            selected = check_shortcut(ui, &verifier.destination_checks);
-                        }
-                        if let Some(key) = selected {
-                            let verifier = verifier.clone();
-                            self.spawn(None, move |meter, stop| {
-                                Ok((verifier.online_check(key, meter, stop)?, None))
-                            });
-                        }
-                    }
-                    if verifier.mail_capture
-                        && tool(ui, "database", "Capture mail metadata", false)
-                            .on_hover_text("Read or resume a bounded source snapshot. No addresses, content or sending.")
-                            .clicked()
-                    {
-                        self.spawn(None, move |meter, stop| {
-                            Ok((verifier.online_check("mail",meter, stop)?, None))
-                        });
-                    }
-                }
-                if let Some(verifier) = self
-                    .setup
-                    .as_ref()
-                    .and_then(|s| s.verifier.as_ref())
-                    .filter(|v| v.source_changes)
+        {
+            let verifier = verifier.clone();
+            self.spawn(None, move |meter, stop| {
+                Ok((verifier.archives(meter, stop)?, None))
+            });
+        }
+        if verifier.domain_checks.iter().any(|key| key == "recovery")
+            && tool(ui, "undo", "Recovery plan", false)
+                .on_hover_text("Count unfinished files and tickets without transferring data.")
+                .clicked()
+        {
+            let verifier = verifier.clone();
+            self.spawn(None, move |_, _| Ok((verifier.recovery()?, None)));
+        }
+        if verifier.service_checks
+            && (tool(ui, "clock", "Service history", false)
+                .on_hover_text("Verify ticket and service hour evidence offline (Ctrl/Cmd+Shift+H)")
+                .clicked()
+                || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H)))
+        {
+            let file = file.to_owned();
+            self.spawn(None, move |_, _| {
+                let verifier = reviewer::Reviewer::load(&file).ok_or("No registered verifier.")?;
+                Ok((verifier.service()?, None))
+            });
+        }
+        if tool(ui, "audit", "Migration status", false)
+            .on_hover_text("Read the saved migration checkpoint without opening an ERP connection.")
+            .clicked()
+        {
+            let file = file.to_owned();
+            self.spawn(None, move |_, _| {
+                let verifier = reviewer::Reviewer::load(&file).ok_or("No registered verifier.")?;
+                Ok((verifier.status()?, None))
+            });
+        }
+    }
+    fn live_checks(&mut self, ui: &mut Ui, verifier: &reviewer::Reviewer, file: &Path) {
+        if verifier.source_changes
                     && tool(ui, "database", "Check source changes", false)
                         .on_hover_text(
                             "Read the live source for the whole project and compare with the last local baseline. No ERP writes.",
@@ -831,40 +880,92 @@ impl Delivery {
                         Ok((verifier.source_window(&file, meter, stop)?, None))
                     });
                 }
-                if self
-                    .setup
-                    .as_ref()
-                    .and_then(|s| s.verifier.as_ref())
-                    .is_some_and(|v| v.service_checks)
-                    && (tool(ui, "clock", "Service history", false)
-                        .on_hover_text(
-                            "Verify ticket and service hour evidence offline (Ctrl/Cmd+Shift+H)",
+        if !verifier.destination_checks.is_empty() {
+            let mut selected = None;
+            menu_tool(ui, "pulse", "Live checks", |ui| {
+                for (key, label) in domains::ONLINE {
+                    if !verifier.destination_checks.iter().any(|id| id == key) {
+                        continue;
+                    }
+                    let (action, hint) = if key == "qa" {
+                        (
+                            "Run reconciliation QA".to_owned(),
+                            "Compare ledger and approval records in a local QA copy. No delivery or changes to the source or destination.",
                         )
-                        .clicked()
-                        || ui.input_mut(|i| {
-                            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H)
-                        }))
-                {
-                    let file = file.to_owned();
-                    self.spawn(None, move |_, _| {
-                        let verifier =
-                            reviewer::Reviewer::load(&file).ok_or("No registered verifier.")?;
-                        Ok((verifier.service()?, None))
-                    });
+                    } else {
+                        (
+                            format!("Verify {label}"),
+                            "Read records from the registered systems. No changes.",
+                        )
+                    };
+                    let mut button = Button::new(action);
+                    if let Some((_, _, label)) = CHECK_KEYS.iter().find(|(id, _, _)| *id == key) {
+                        button = button.shortcut_text(*label);
+                    }
+                    if ui.add(button).on_hover_text(hint).clicked() {
+                        ui.close();
+                        selected = Some(key);
+                    }
                 }
-                if tool(ui, "shield", "Migration status", false)
-                    .on_hover_text(
-                        "Read the saved migration checkpoint without opening an ERP connection.",
-                    )
-                    .clicked()
-                {
-                    let file = file.to_owned();
-                    self.spawn(None, move |_, _| {
-                        let verifier =
-                            reviewer::Reviewer::load(&file).ok_or("No registered verifier.")?;
-                        Ok((verifier.status()?, None))
+            });
+            if selected.is_none() && self.confirm_operator.is_none() && self.confirm.is_none() {
+                selected = check_shortcut(ui, &verifier.destination_checks);
+            }
+            if let Some(key) = selected {
+                let verifier = verifier.clone();
+                self.spawn(None, move |meter, stop| {
+                    Ok((verifier.online_check(key, meter, stop)?, None))
+                });
+            }
+        }
+        if verifier.mail_capture
+            && tool(ui, "mail", "Capture mail metadata", false)
+                .on_hover_text(
+                    "Read or resume a bounded source snapshot. No addresses, content or sending.",
+                )
+                .clicked()
+        {
+            let verifier = verifier.clone();
+            self.spawn(None, move |meter, stop| {
+                Ok((verifier.online_check("mail", meter, stop)?, None))
+            });
+        }
+    }
+    fn controls(&mut self, ui: &mut Ui, archive: bool, file: &Path, index: usize) {
+        if self.running() {
+            let running = lock(&self.meter);
+            if running.online.is_some() || running.operator.is_some() {
+                badge(ui, "Running", MINT);
+                ui.colored_label(DIM, "Keep Studio open until the operator finishes.");
+                return;
+            }
+            drop(running);
+            let stop = &self.task.as_ref().unwrap().stop;
+            if stop.load(Ordering::Relaxed) {
+                ui.colored_label(GOLD, "Stopping at a safe boundary…");
+            } else if tool(ui, "stop", "Stop", false).clicked() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if archive {
+            if let Some(verifier) = self.setup.as_ref().and_then(|s| s.verifier.clone()) {
+                frame().corner_radius(9).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = vec2(8., 7.);
+                    action_row(ui, "Offline", "layers", LILAC, |ui| {
+                        self.offline_checks(ui, &verifier, file);
                     });
-                }
+                    if verifier.source_changes
+                        || !verifier.destination_checks.is_empty()
+                        || verifier.mail_capture
+                    {
+                        ui.separator();
+                        action_row(ui, "Live data", "pulse", MINT, |ui| {
+                            self.live_checks(ui, &verifier, file);
+                        });
+                    }
+                });
             } else {
                 ui.colored_label(GOLD, "No offline verifier registered for this project.");
             }
@@ -1065,16 +1166,29 @@ impl Delivery {
             } else {
                 index
             };
-            format!("{:02}     {}", display + 1, setup.titles[display])
+            format!("{:02}   /   {}", display + 1, setup.titles[display])
         };
         ScrollArea::both().id_salt("delivery-body").auto_shrink([false,false]).show(ui,|ui|{
             egui::Frame::NONE.inner_margin(Margin::symmetric(24,20)).show(ui,|ui|{
                 ui.set_min_width(if archive{650.}else{870.});
                 ui.set_width(ui.available_width().max(ui.min_size().x));
-                caption(ui,section);
-                ui.add(Label::new(RichText::new(title).font(heading(24.))).truncate());
-                ui.add_space(9.);
-                ui.horizontal_wrapped(|ui|self.controls(ui,archive,file,index));
+                let primary=archive && !busy && self.setup.as_ref().is_some_and(|s|s.verifier.is_some());
+                ui.horizontal(|ui|{
+                    ui.vertical(|ui|{
+                        ui.set_width(ui.available_width()-if primary {251.}else{0.});
+                        caption(ui,section);
+                        ui.add(Label::new(RichText::new(&title).font(heading(22.))).truncate()).on_hover_text(&title);
+                    });
+                    if primary {
+                        self.primary_checks(ui,index);
+                    }
+                });
+                ui.add_space(12.);
+                if archive && !self.running() {
+                    self.controls(ui,archive,file,index);
+                } else {
+                    ui.horizontal_wrapped(|ui|self.controls(ui,archive,file,index));
+                }
                 ui.add_space(15.);
                 {
                     let m=&snapshot;
@@ -1101,6 +1215,10 @@ impl Delivery {
                                 };
                                 ui.colored_label(MINT,format!("{progress}    ·    {:.1} s",start.elapsed().as_secs_f32()));
                             });
+                            if check.total>0 {
+                                let steps=(check.pass.saturating_sub(1) as f32 + check.models as f32 / check.total as f32)/2.;
+                                ui.add(egui::ProgressBar::new(steps).desired_height(4.).fill(MINT));
+                            }
                         } else if let Some((number,count))=m.checking{
                             ui.colored_label(MINT,format!("Checking file {number} of {count}    ·    {:.1} s",start.elapsed().as_secs_f32()));
                         }else if reviewing{
@@ -1120,9 +1238,13 @@ impl Delivery {
                     }
                     if let Some(text)=&self.notice{
                         let warning=m.reports.iter().any(|r|r.reason.is_some())||m.domains.iter().any(|r|r.exceptions>0);
-                        match text{
-                            Ok(text)=>{ui.colored_label(if warning{GOLD}else{SUCCESS},text);}
-                            Err(text)=>{ui.colored_label(DANGER,text);}
+                        if let (Some(source),Ok(_))=(m.source_summary,text) {
+                            source_results(ui,source);
+                        } else {
+                            match text {
+                                Ok(text) => notice_strip(ui, text, if warning { GOLD } else { SUCCESS }),
+                                Err(text) => notice_strip(ui, text, DANGER),
+                            }
                         }
                     }
                     ui.add_space(10.);
@@ -1212,6 +1334,97 @@ fn check_cutover(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_delivery_keeps_all_actions_and_scoped_counts_visible() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let verifier = serde_json::from_value(serde_json::json!({
+            "project":"fixture", "executable":"fixture", "sha256":"test",
+            "service_checks":true, "source_changes":true, "mail_capture":true,
+            "domain_checks":["recovery"], "destination_checks":["ledger","qa"],
+            "verification_workflows":[1], "delivery_target":"Demo ERP"
+        }))
+        .unwrap();
+        let mut page = Delivery {
+            setup: Some(Setup {
+                file: PathBuf::new(),
+                index: 0,
+                archive: true,
+                titles: vec!["A long workflow title ".repeat(9)],
+                verifier: Some(verifier),
+            }),
+            notice: Some(Ok(String::new())),
+            ..Default::default()
+        };
+        {
+            let mut meter = lock(&page.meter);
+            meter.source_check = Some(SourceProgress::default());
+            meter.source_summary = Some(SourceSummary {
+                models: 7,
+                records: 12345,
+                changes: Some([12, 25, 6]),
+            });
+        }
+        for width in [1040., 1354., 1800.] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 660.));
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(!page.show(ui, Path::new("fixture"), 0));
+                },
+            );
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let Shape::Text(t) = &shape.shape else {
+                        return None;
+                    };
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    (screen.contains_rect(r) && shape.clip_rect.expand(1.).contains_rect(r))
+                        .then(|| (t.galley.text().to_owned(), r))
+                })
+                .collect::<Vec<_>>();
+            let mut bounds = Vec::new();
+            for expected in [
+                "Check workflow 01",
+                "Check all",
+                "Archive checks",
+                "Recovery plan",
+                "Service history",
+                "Migration status",
+                "Check source changes",
+                "Live checks",
+                "Capture mail metadata",
+                "Verify destination",
+                "Models",
+                "12,345",
+                "Newly visible",
+                "Changed",
+                "No longer visible",
+                "Source verified",
+                "Demo ERP",
+            ] {
+                let (_, r) = texts
+                    .iter()
+                    .find(|(t, _)| t == expected)
+                    .unwrap_or_else(|| panic!("{expected} clipped at {width}: {texts:?}"));
+                assert!(
+                    bounds.iter().all(|b| !r.intersects(*b)),
+                    "{expected} overlaps at {width}"
+                );
+                bounds.push(*r);
+            }
+            let left = |label: &str| texts.iter().find(|(t, _)| t == label).unwrap().1.left();
+            assert_eq!(left("Archive checks"), left("Check source changes"));
+            assert!(!texts.iter().any(|(t, _)| t == "Review live write"));
+            output.drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn online_shortcuts_require_registration_and_both_modifiers() {
         let ctx = Context::default();

@@ -70,6 +70,7 @@ pub(super) fn theme(ctx: &Context) {
         s.spacing.button_padding = vec2(8., 5.);
         s.spacing.interact_size = vec2(24., 23.);
         s.spacing.text_edit_width = 160.;
+        s.spacing.window_margin = Margin::same(18);
         s.spacing.icon_spacing = 5.;
         let v = &mut s.visuals;
         v.dark_mode = true;
@@ -122,6 +123,98 @@ pub(super) fn caption(ui: &mut Ui, text: &str) {
             .color(DIM),
     );
 }
+// Keep the title and dismiss action on the same baseline in every inspector.
+pub(super) fn dialog_header(ui: &mut Ui, icon: &str, title: &str, dismissible: bool) -> bool {
+    ui.horizontal(|ui| {
+        icon_tile(ui, icon, MINT);
+        ui.add_space(3.);
+        ui.label(RichText::new(title).font(heading(18.)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            dismissible
+                && tool(ui, "close", "", false)
+                    .on_hover_text("Close")
+                    .clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
+pub(super) fn icon_tile(ui: &mut Ui, icon: &str, tint: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
+    ui.painter().rect_filled(r, 8, tint.gamma_multiply(0.11));
+    glyph(ui, r.center(), 18., icon, tint);
+}
+
+pub(super) fn badge(ui: &mut Ui, label: &str, tint: Color32) {
+    egui::Frame::NONE
+        .fill(tint.gamma_multiply(0.10))
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).font(heading(11.5)).color(tint));
+        });
+}
+
+// Equal columns for related counts. Long values retain their exact number on hover.
+pub(super) fn counters(ui: &mut Ui, fields: &[(&str, u64, Color32)]) {
+    let columns = ((ui.available_width() / 132.) as usize)
+        .max(1)
+        .min(fields.len());
+    for row in fields.chunks(columns) {
+        ui.columns(columns, |cells| {
+            for (i, (cell, &(label, count, tint))) in cells.iter_mut().zip(row).enumerate() {
+                let origin = cell.cursor().min;
+                cell.spacing_mut().item_spacing.y = 3.;
+                egui::Frame::NONE
+                    .inner_margin(Margin::symmetric(12, 0))
+                    .show(cell, |ui| {
+                        ui.add(Label::new(RichText::new(label).color(DIM).size(12.5)).truncate())
+                            .on_hover_text(label);
+                        let value = num(count);
+                        ui.add(
+                            Label::new(RichText::new(&value).font(heading(21.)).color(tint))
+                                .truncate(),
+                        )
+                        .on_hover_text(value);
+                    });
+                if i > 0 {
+                    cell.painter().vline(
+                        origin.x,
+                        origin.y + 2. ..=cell.min_rect().bottom() - 2.,
+                        Stroke::new(1., LINE),
+                    );
+                }
+            }
+        });
+    }
+}
+
+pub(super) fn notice_strip(ui: &mut Ui, text: &str, color: Color32) {
+    egui::Frame::NONE
+        .fill(color.gamma_multiply(0.07))
+        .inner_margin(12)
+        .corner_radius(7)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
+                glyph(
+                    ui,
+                    rect.center(),
+                    16.,
+                    if color == SUCCESS {
+                        "check-circle"
+                    } else {
+                        "alert"
+                    },
+                    color,
+                );
+                ui.add_space(2.);
+                ui.add(Label::new(RichText::new(text).color(TEXT)).wrap());
+            });
+        });
+}
 pub(super) fn button(ui: &mut Ui, label: &str, primary: bool) -> Response {
     tool(ui, "", label, primary)
 }
@@ -132,6 +225,17 @@ pub(super) fn frame() -> egui::Frame {
         .stroke(Stroke::new(1., LINE))
 }
 pub(super) fn tool(ui: &mut Ui, icon: &str, label: &str, primary: bool) -> Response {
+    tool_button(ui, icon, label, primary, false)
+}
+pub(super) fn menu_tool(ui: &mut Ui, icon: &str, label: &str, items: impl FnOnce(&mut Ui)) {
+    let toggle = tool_button(ui, icon, label, false, true);
+    egui::Popup::menu(&toggle).show(|ui| {
+        ui.set_min_width(238.);
+        ui.spacing_mut().interact_size.y = 27.;
+        items(ui);
+    });
+}
+fn tool_button(ui: &mut Ui, icon: &str, label: &str, primary: bool, menu: bool) -> Response {
     let small = label.is_empty();
     let tint = if primary {
         BG
@@ -147,7 +251,7 @@ pub(super) fn tool(ui: &mut Ui, icon: &str, label: &str, primary: bool) -> Respo
     let w = if small {
         28.
     } else {
-        (text.size().x + left + 20.).ceil()
+        (text.size().x + left + if menu { 39. } else { 20. }).ceil()
     };
     let (r, res) = ui.allocate_exact_size(vec2(w, 28.), Sense::click());
     res.widget_info(|| {
@@ -209,6 +313,15 @@ pub(super) fn tool(ui: &mut Ui, icon: &str, label: &str, primary: bool) -> Respo
                 } else {
                     tint
                 },
+            );
+        }
+        if menu {
+            glyph(
+                ui,
+                r.right_center() - vec2(15., 0.),
+                12.,
+                "chevron-down",
+                DIM,
             );
         }
         if !small {
@@ -356,6 +469,11 @@ pub(super) fn glyph(ui: &Ui, center: Pos2, size: f32, name: &str, tint: Color32)
             (16, 16),
             (5, 16),
         ]),
+        "mail" => {
+            rect(2, 4, 18, 16);
+            line(&[(2, 5), (10, 11), (18, 5)]);
+        }
+        "pulse" => line(&[(1, 10), (5, 10), (8, 3), (12, 17), (15, 10), (19, 10)]),
         "archive" => {
             rect(2, 3, 18, 7);
             line(&[(4, 7), (4, 17), (16, 17), (16, 7)]);
@@ -497,7 +615,7 @@ pub(super) fn glyph(ui: &Ui, center: Pos2, size: f32, name: &str, tint: Color32)
             line(&[(16, 12), (16, 18)]);
             line(&[(13, 15), (19, 15)]);
         }
-        "time" => {
+        "time" | "clock" => {
             circle(10, 10, 8.);
             line(&[(10, 5), (10, 10), (14, 12)]);
         }

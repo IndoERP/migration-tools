@@ -66,7 +66,7 @@ impl Studio {
         let mut cancel = false;
         let response = Modal::new(Id::unique("open-job-path")).show(ctx, |ui| {
             ui.set_width(480.);
-            ui.heading("Open project or job by path");
+            cancel = dialog_header(ui, "folder", "Open project or job by path", true);
             ui.add_space(8.);
             ui.label("Paste the full path to a .studio.json project or JSON job.");
             let field = ui.add(TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
@@ -77,8 +77,11 @@ impl Studio {
             accept = valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                accept |= ui.add_enabled(valid, Button::new("Open")).clicked();
-                cancel = ui.button("Cancel").clicked();
+                accept |= ui
+                    .add_enabled_ui(valid, |ui| tool(ui, "folder", "Open", true))
+                    .inner
+                    .clicked();
+                cancel |= button(ui, "Cancel", false).clicked();
             });
         });
         if accept {

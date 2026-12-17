@@ -150,7 +150,7 @@ impl Catalog {
             changed |= ui
                 .add(
                     TextEdit::singleline(&mut self.query)
-                        .desired_width(298.)
+                        .desired_width((ui.available_width() - 524.).max(180.))
                         .hint_text("Search workflows, fields or checkpoints"),
                 )
                 .changed();
@@ -190,14 +190,7 @@ impl Catalog {
         let dialog = Modal::new(Id::unique("mapping-catalog")).show(ctx, |ui| {
             ui.set_width(881.);
             ui.spacing_mut().item_spacing.y = 9.;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Mapping catalog").font(heading(19.)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = tool(ui, "close", "", false)
-                        .on_hover_text("Close")
-                        .clicked();
-                });
-            });
+            close = dialog_header(ui, "map", "Mapping catalog", true);
             ui.colored_label(
                 DIM,
                 "Edit field rules or inspect references. Counts can overlap.",

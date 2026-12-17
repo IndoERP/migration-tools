@@ -150,19 +150,14 @@ impl Monitor {
                     },
                 );
             } else {
-                ui.horizontal(|ui| {
-                    for (kind, label, count, tint) in [
-                        ("csv", "Read", stats.read, BLUE),
-                        ("filter", "Filtered", stats.filtered, LILAC),
-                        ("output", "Accepted", stats.written, SUCCESS),
-                    ] {
-                        let (r, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                        glyph(ui, r.center(), 16., kind, tint);
-                        ui.colored_label(DIM, label);
-                        ui.label(RichText::new(num(count)).font(heading(16.)));
-                        ui.add_space(18.);
-                    }
-                });
+                counters(
+                    ui,
+                    &[
+                        ("Read", stats.read, BLUE),
+                        ("Filtered", stats.filtered, LILAC),
+                        ("Accepted", stats.written, SUCCESS),
+                    ],
+                );
             }
             ui.add_space(6.);
             ui.separator();

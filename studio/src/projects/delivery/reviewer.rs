@@ -226,6 +226,11 @@ fn source_stream(mut reader: impl BufRead, meter: &Live) -> Result<String, Strin
     {
         return Err(SOURCE_INCOMPLETE.into());
     }
+    lock(meter).source_summary = Some(SourceSummary {
+        models: w.models,
+        records: w.records,
+        changes: (!w.baseline).then_some([w.entered, w.changed, w.no_longer_visible]),
+    });
     let comparison = if w.baseline {
         "Initial baseline saved. Run again to compare changes.".to_owned()
     } else {

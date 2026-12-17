@@ -33,14 +33,7 @@ impl Studio {
                 PanelKind::Quality => ("audit", "Data quality"),
                 PanelKind::Agent => ("agents", "Connect an AI agent"),
             };
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                glyph(ui, r.center(), 22., icon, MINT);
-                ui.label(RichText::new(title).font(heading(18.)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = tool(ui, "close", "", false).on_hover_text("Close").clicked();
-                });
-            });
+            close = dialog_header(ui,icon,title,true);
             ui.separator();
             match panel {
                 PanelKind::Quality => {
