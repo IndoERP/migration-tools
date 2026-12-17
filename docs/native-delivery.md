@@ -103,6 +103,24 @@ Set `"source_changes": true` in the private registration to enable **Check sourc
 
 Studio sets `STUDIO_SOURCE_PROGRESS=1` only for this command. Reviewers may return the summary alone or first stream one JSON line per completed model, such as `{"stage":"source","pass":1,"models":1,"total":3,"records":12}`. Stream two consecutive passes, numbering models from 1 and resetting the cumulative record count at the start of each pass. Both passes must finish with the same totals as the summary.
 
+### Review dependencies
+
+In **ERP delivery**, run **Live data → Check source changes** before **Review dependencies**. The source check compares consecutive captures. The dependency review uses the last capture and the migration baseline designated by the registered reviewer. Rerunning the source check alone cannot clear outstanding mappings. Review counts can overlap. They never enable a live write or mark a workflow as delivered.
+
+To opt in, set both `source_changes` and `operational_delta` to `true` in the private registration. Studio runs the pinned reviewer with `operational-delta <absolute-project-path>`. It must use read-only connections and return a single JSON object of at most 4 KiB, with numeric counts and no identities, message text or credentials. A minimal response looks like this.
+
+```json
+{
+  "status": "read_only",
+  "window": {"status": "verified", "baseline": false},
+  "projects": {"processed": 12, "unmapped": 3, "access_differences": 2},
+  "sales": {"lines": 5, "missing_order": 1, "time_rows": 20, "time_missing": 4},
+  "support": {"tickets": 4, "missing_history": 3, "missing_portal_access": 2}
+}
+```
+
+Access differences count mapped project records only. Order gaps count sales lines, even when several lines share an order. Portal gaps count tickets with one or more missing reader permissions. A record that leaves the source scope must never trigger a deletion.
+
 ## Offline report checks
 
 In **ERP delivery**, choose **Check report** and select one or more private JSON files of up to 64 MiB each. The worker opens one file at a time, shows progress and stops at the first error. Results follow the order returned by the file chooser. A plan without a receipt remains a plan even if every check completes. The check reads a local file, rejects duplicate keys and displays counts. Always verify extraction coverage and the dates and companies in both snapshots before interpreting the result.

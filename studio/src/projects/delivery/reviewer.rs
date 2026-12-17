@@ -24,6 +24,8 @@ pub(super) struct Reviewer {
     #[serde(default)]
     pub(super) source_changes: bool,
     #[serde(default)]
+    pub(super) operational_delta: bool,
+    #[serde(default)]
     pub(super) domain_checks: Vec<String>,
     #[serde(default)]
     pub(super) mail_capture: bool,
@@ -477,6 +479,22 @@ impl Reviewer {
     }
     pub(super) fn status(&self) -> Result<String, String> {
         pause_summary(&self.snapshot("status")?)
+    }
+    pub(super) fn dependencies(&self, meter: &Live) -> Result<String, String> {
+        if !self.operational_delta || !self.source_changes {
+            return Err("Dependency review is not registered.".into());
+        }
+        {
+            let mut progress = lock(meter);
+            progress.online = Some("dependencies");
+            progress.checking_domain = Some("migration dependencies");
+        }
+        let bytes=self.snapshot("operational-delta").map_err(|_|"Dependency review stopped. Check connectivity, access and the latest source snapshot.")?;
+        let result = dependencies::parse(&bytes)?;
+        let mut progress = lock(meter);
+        progress.dependencies = Some(result);
+        progress.checking_domain = None;
+        Ok("Review only. No destination changes.".into())
     }
     pub(super) fn source_window(
         &self,

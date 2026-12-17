@@ -5,6 +5,7 @@ use erp_migration_connectors::{
     delivery::Mode,
     pipeline::{self, Prepared, Recipe, legacy},
 };
+mod dependencies;
 mod domains;
 mod reviewer;
 mod view;
@@ -108,6 +109,7 @@ struct Meter {
     checking: Option<(usize, usize)>,
     source_check: Option<SourceProgress>,
     source_summary: Option<SourceSummary>,
+    dependencies: Option<dependencies::Summary>,
     operator: Option<Operation>,
     opening: bool,
     metrics: [Metric; 6],

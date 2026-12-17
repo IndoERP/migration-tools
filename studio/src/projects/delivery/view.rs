@@ -880,6 +880,12 @@ impl Delivery {
                         Ok((verifier.source_window(&file, meter, stop)?, None))
                     });
                 }
+        if verifier.source_changes && verifier.operational_delta && tool(ui,"link","Review dependencies",false)
+                .on_hover_text("Read project, sales and support dependencies for the last source capture. No writes.")
+                .clicked() {
+            let verifier=verifier.clone();
+            self.spawn(None,move |meter,_|Ok((verifier.dependencies(meter)?,None)));
+        }
         if !verifier.destination_checks.is_empty() {
             let mut selected = None;
             menu_tool(ui, "pulse", "Live checks", |ui| {
@@ -1193,7 +1199,7 @@ impl Delivery {
                 {
                     let m=&snapshot;
                     let reviewing=archive && m.scope>0;
-                    if m.source_check.is_none() && (m.scope>0 || (m.checking_domain.is_none() && m.domains.is_empty())) {track(ui,m,archive);}
+                    if m.source_check.is_none() && m.dependencies.is_none() && (m.scope>0 || (m.checking_domain.is_none() && m.domains.is_empty())) {track(ui,m,archive);}
                     business_results(ui,m);
                     ui.add_space(6.);
                     if busy && let Some(start)=m.started{
@@ -1238,7 +1244,9 @@ impl Delivery {
                     }
                     if let Some(text)=&self.notice{
                         let warning=m.reports.iter().any(|r|r.reason.is_some())||m.domains.iter().any(|r|r.exceptions>0);
-                        if let (Some(source),Ok(_))=(m.source_summary,text) {
+                        if let (Some(report),Ok(_))=(m.dependencies,text) {
+                            report.show(ui);
+                        } else if let (Some(source),Ok(_))=(m.source_summary,text) {
                             source_results(ui,source);
                         } else {
                             match text {
@@ -1340,7 +1348,7 @@ mod tests {
         theme(&ctx);
         let verifier = serde_json::from_value(serde_json::json!({
             "project":"fixture", "executable":"fixture", "sha256":"test",
-            "service_checks":true, "source_changes":true, "mail_capture":true,
+            "service_checks":true, "source_changes":true, "operational_delta":true, "mail_capture":true,
             "domain_checks":["recovery"], "destination_checks":["ledger","qa"],
             "verification_workflows":[1], "delivery_target":"Demo ERP"
         }))
@@ -1398,6 +1406,7 @@ mod tests {
                 "Migration status",
                 "Check source changes",
                 "Live checks",
+                "Review dependencies",
                 "Capture mail metadata",
                 "Verify destination",
                 "Models",
