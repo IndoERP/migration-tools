@@ -4,6 +4,14 @@
 
 Migration Studio, its built-in read-only MCP server, [data connectors](docs/native-connectors.md) and the streaming CSV runner are native Rust applications. For single-company imports, [native delivery](docs/native-delivery.md) handles extraction, mapping, local QA, authorized creation and read-back in Rust. The Python engine continues to support YAML plans and specialized workflows. It moves data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. The load plan defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
 
+## Can two companies use the same site code?
+
+In the [sample assets](examples/studio/assets.csv), both business units refer to site `007`.
+The [site directory](examples/studio/sites.csv) assigns that code to a different site in each company.
+Run the [lookup workflow](examples/studio/lookup.json) and verify that `UNIT-01` resolves to
+`x_example.north_site` and `UNIT-02` to `x_example.south_site`. Both rows can pass a count check even when
+one asset points to the wrong site.
+
 ## Design a migration
 
 Open [Migration Studio](docs/studio.md) to create a project, search its workflows and open any step directly on the canvas. Try the [three-workflow project](examples/studio/demo.studio.json) with the supplied CSVs. Validate all workflows, audit rejected rows or resume a local export using SHA-256 receipts. Start with one of 16 standard models or a custom module. [Discover source metadata](docs/studio.md#discover-a-source) from PostgreSQL, Odoo JSON-RPC or a local backup and review field suggestions. Map the source columns, set field requirements and defaults, and validate all rows before publishing a new file. The [examples](examples/studio) include a contact directory and a custom model.
