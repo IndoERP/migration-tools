@@ -7,8 +7,9 @@ target identities before and after the native call and reads the receipt back. I
 the target cannot verify receipts or refuses the evidence.
 """
 
+import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
@@ -26,6 +27,8 @@ RECEIPT_FIELDS = (
     "invoice_id",
 )
 ORDER_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+IMPORT_PREFIX = "__import__."
+_IMPORT_NAME = re.compile(r"[A-Za-z0-9_]{1,240}")
 
 
 @dataclass(frozen=True)
@@ -69,11 +72,13 @@ class OriginalInvoice:
     invoice_date: str
 
 
-def _qualified(value):
-    if not isinstance(value, str):
-        return False
-    module, sep, name = value.partition(".")
-    return bool(sep and module and name)
+def _import_identity(value):
+    """Accept only `__import__.NAME` with the ASCII NAME that the native alias rule admits."""
+    return (
+        isinstance(value, str)
+        and value.startswith(IMPORT_PREFIX)
+        and _IMPORT_NAME.fullmatch(value[len(IMPORT_PREFIX) :]) is not None
+    )
 
 
 def _target_id(value, name):
@@ -95,6 +100,11 @@ def _decimal(value, name, *, positive):
     return number
 
 
+def _wire(number):
+    """Plain decimal text, the only form the native route parses."""
+    return format(number, "f")
+
+
 def _date(value, name):
     if not isinstance(value, str):
         raise MigrationError(f"{name} must be a YYYY-MM-DD date")
@@ -104,6 +114,8 @@ def _date(value, name):
         raise MigrationError(f"{name} must be a YYYY-MM-DD date") from None
     if parsed.isoformat() != value:
         raise MigrationError(f"{name} must be a YYYY-MM-DD date")
+    if parsed > datetime.now(timezone.utc).date():
+        raise MigrationError(f"{name} cannot be in the future")
     return parsed
 
 
@@ -116,12 +128,14 @@ def _order_date(value):
         raise MigrationError("The source order date must be YYYY-MM-DD HH:MM:SS") from None
     if parsed.strftime(ORDER_DATE_FORMAT) != value:
         raise MigrationError("The source order date must be YYYY-MM-DD HH:MM:SS")
+    if parsed > datetime.now(timezone.utc).replace(tzinfo=None):
+        raise MigrationError("The source order date cannot be in the future")
     return value
 
 
 def _bound(row, kind, name):
-    if not isinstance(row, kind) or not _qualified(row.external_id):
-        raise MigrationError(f"Every {name} needs its qualified external ID")
+    if not isinstance(row, kind) or not _import_identity(row.external_id):
+        raise MigrationError(f"Every {name} needs its __import__ external ID")
     _target_id(row.target_id, name)
 
 
@@ -151,8 +165,10 @@ def closed_sale_origins(
     transfers and `invoices` the original posted customer invoices. Returns the digest-bound
     evidence for `restore_closed_sale_origins`.
     """
-    if not _qualified(external_id):
-        raise MigrationError("A qualified order external ID is required")
+    if not _import_identity(external_id) or len(external_id) > 240:
+        raise MigrationError(
+            "The order external ID must be __import__.NAME, at most 240 characters"
+        )
     _target_id(company, "Verified target company")
     _target_id(target_id, "Verified target order")
     _target_id(partner, "Verified target partner")
@@ -198,6 +214,8 @@ def closed_sale_origins(
             item_bindings.append((item.external_id, item.target_id))
         if invoiced_total != invoiced:
             raise MigrationError("A line's invoice items do not total its invoiced quantity")
+        if len(line.moves) > 1:
+            raise MigrationError("A sale line can hold only one original delivery move")
         moves = []
         delivered_total = Decimal(0)
         for move in line.moves:
@@ -215,15 +233,15 @@ def closed_sale_origins(
             {
                 "external_id": line.external_id,
                 "sale_line_id": line.target_id,
-                "ordered": str(ordered),
-                "delivered": str(delivered),
-                "invoiced": str(invoiced),
+                "ordered": _wire(ordered),
+                "delivered": _wire(delivered),
+                "invoiced": _wire(invoiced),
                 "moves": [
-                    {"external_id": xid, "move_id": mid, "quantity": str(qty)}
+                    {"external_id": xid, "move_id": mid, "quantity": _wire(qty)}
                     for mid, xid, qty in sorted(moves)
                 ],
                 "invoice_items": [
-                    {"external_id": xid, "item_id": iid, "quantity": str(qty)}
+                    {"external_id": xid, "item_id": iid, "quantity": _wire(qty)}
                     for iid, xid, qty in sorted(items)
                 ],
             }
@@ -272,7 +290,7 @@ def closed_sale_origins(
         "external_id": external_id,
         "number": number,
         "order_date": order_date,
-        "amount_total": str(amount),
+        "amount_total": _wire(amount),
         "line_count": len(line_rows),
         "lines": sorted(line_rows, key=lambda row: row["sale_line_id"]),
         "transfers": [

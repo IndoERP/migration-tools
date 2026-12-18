@@ -21,15 +21,15 @@ ORDER_ID = 31
 PARTNER = 7
 CURRENCY = 4
 ALIASES = {
-    "sale.order": {"sample.order": ORDER_ID},
-    "sale.order.line": {"sample.line_a": 41, "sample.line_b": 42},
-    "stock.picking": {"sample.transfer": 51},
-    "stock.move": {"sample.move_a": 61, "sample.move_b": 62},
-    "account.move": {"sample.invoice_feb": 71, "sample.invoice_mar": 72},
+    "sale.order": {"__import__.order": ORDER_ID},
+    "sale.order.line": {"__import__.line_a": 41, "__import__.line_b": 42},
+    "stock.picking": {"__import__.transfer": 51},
+    "stock.move": {"__import__.move_a": 61, "__import__.move_b": 62},
+    "account.move": {"__import__.invoice_feb": 71, "__import__.invoice_mar": 72},
     "account.move.line": {
-        "sample.item_a1": 81,
-        "sample.item_a2": 82,
-        "sample.item_b": 83,
+        "__import__.item_a1": 81,
+        "__import__.item_a2": 82,
+        "__import__.item_b": 83,
     },
 }
 
@@ -46,37 +46,37 @@ def _order():
 def _lines():
     return [
         OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             ordered="4",
             delivered="2",
             invoiced="4",
-            moves=(OriginalMove("sample.move_a", 61, "2"),),
+            moves=(OriginalMove("__import__.move_a", 61, "2"),),
             invoice_items=(
-                OriginalInvoiceItem("sample.item_a1", 81, "2"),
-                OriginalInvoiceItem("sample.item_a2", 82, "2"),
+                OriginalInvoiceItem("__import__.item_a1", 81, "2"),
+                OriginalInvoiceItem("__import__.item_a2", 82, "2"),
             ),
         ),
         OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             ordered="3",
             delivered="3",
             invoiced="3",
-            moves=(OriginalMove("sample.move_b", 62, "3"),),
-            invoice_items=(OriginalInvoiceItem("sample.item_b", 83, "3"),),
+            moves=(OriginalMove("__import__.move_b", 62, "3"),),
+            invoice_items=(OriginalInvoiceItem("__import__.item_b", 83, "3"),),
         ),
     ]
 
 
 def _deliveries():
-    return [OriginalDelivery("sample.transfer", 51, "done")]
+    return [OriginalDelivery("__import__.transfer", 51, "done")]
 
 
 def _invoices():
     return [
-        OriginalInvoice("sample.invoice_feb", 71, "posted", "out_invoice", "2026-02-14"),
-        OriginalInvoice("sample.invoice_mar", 72, "posted", "out_invoice", "2026-03-14"),
+        OriginalInvoice("__import__.invoice_feb", 71, "posted", "out_invoice", "2026-02-14"),
+        OriginalInvoice("__import__.invoice_mar", 72, "posted", "out_invoice", "2026-03-14"),
     ]
 
 
@@ -93,7 +93,7 @@ def _run(
         target_id=ORDER_ID,
         partner=PARTNER,
         currency=CURRENCY,
-        external_id="sample.order",
+        external_id="__import__.order",
     )
     values.update(overrides)
     return closed_sale_origins(
@@ -133,7 +133,7 @@ def test_two_lines_partial_delivery_and_two_periods_produce_the_full_evidence():
         "2026-03-14",
     ]
     assert evidence["transfers"] == [
-        {"external_id": "sample.transfer", "picking_id": 51}
+        {"external_id": "__import__.transfer", "picking_id": 51}
     ]
     assert _evidence()["digest"] == evidence["digest"]
 
@@ -141,7 +141,7 @@ def test_two_lines_partial_delivery_and_two_periods_produce_the_full_evidence():
 def test_the_digest_is_independent_of_the_order_of_lines_moves_and_invoices():
     lines = _lines()
     lines[0] = OriginalSaleLine(
-        "sample.line_a",
+        "__import__.line_a",
         41,
         "4",
         "2",
@@ -173,32 +173,32 @@ def test_the_digest_binds_every_original_link_and_header_fact(change):
     order = _order()
     if change == "item_external_id":
         lines[0] = OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             "4",
             "2",
             "4",
             lines[0].moves,
             (
-                OriginalInvoiceItem("sample.item_a1", 81, "2"),
-                OriginalInvoiceItem("sample.item_a3", 84, "2"),
+                OriginalInvoiceItem("__import__.item_a1", 81, "2"),
+                OriginalInvoiceItem("__import__.item_a3", 84, "2"),
             ),
         )
     elif change == "move_external_id":
         lines[0] = OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             "4",
             "2",
             "4",
-            (OriginalMove("sample.move_x", 61, "2"),),
+            (OriginalMove("__import__.move_x", 61, "2"),),
             lines[0].invoice_items,
         )
     elif change == "transfer_id":
-        deliveries = [OriginalDelivery("sample.transfer", 55, "done")]
+        deliveries = [OriginalDelivery("__import__.transfer", 55, "done")]
     elif change == "invoice_date":
         invoices[0] = OriginalInvoice(
-            "sample.invoice_feb", 71, "posted", "out_invoice", "2026-02-15"
+            "__import__.invoice_feb", 71, "posted", "out_invoice", "2026-02-15"
         )
     elif change == "order_number":
         order["name"] = "S00043"
@@ -255,6 +255,15 @@ REJECTED = [
     "zero_partner",
     "zero_currency",
     "unqualified_order_external_id",
+    "order_external_without_import_prefix",
+    "order_external_with_dot_in_name",
+    "order_external_non_ascii",
+    "order_external_too_long",
+    "line_external_without_import_prefix",
+    "invoice_external_without_import_prefix",
+    "two_moves_on_one_line",
+    "future_invoice_date",
+    "future_order_date",
 ]
 
 
@@ -283,32 +292,32 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
         deliveries = []
     elif change == "two_deliveries":
         deliveries = [
-            OriginalDelivery("sample.transfer", 51, "done"),
-            OriginalDelivery("sample.transfer_2", 52, "done"),
+            OriginalDelivery("__import__.transfer", 51, "done"),
+            OriginalDelivery("__import__.transfer_2", 52, "done"),
         ]
     elif change == "undone_delivery":
-        deliveries = [OriginalDelivery("sample.transfer", 51, "assigned")]
+        deliveries = [OriginalDelivery("__import__.transfer", 51, "assigned")]
     elif change == "one_invoice":
         invoices = invoices[:1]
     elif change == "same_period_invoices":
         invoices[1] = OriginalInvoice(
-            "sample.invoice_mar", 72, "posted", "out_invoice", "2026-02-20"
+            "__import__.invoice_mar", 72, "posted", "out_invoice", "2026-02-20"
         )
     elif change == "draft_invoice":
         invoices[0] = OriginalInvoice(
-            "sample.invoice_feb", 71, "draft", "out_invoice", "2026-02-14"
+            "__import__.invoice_feb", 71, "draft", "out_invoice", "2026-02-14"
         )
     elif change == "refund_invoice":
         invoices[0] = OriginalInvoice(
-            "sample.invoice_feb", 71, "posted", "out_refund", "2026-02-14"
+            "__import__.invoice_feb", 71, "posted", "out_refund", "2026-02-14"
         )
     elif change == "invoice_date_impossible":
         invoices[0] = OriginalInvoice(
-            "sample.invoice_feb", 71, "posted", "out_invoice", "2026-02-30"
+            "__import__.invoice_feb", 71, "posted", "out_invoice", "2026-02-30"
         )
     elif change == "invoice_date_slashes":
         invoices[0] = OriginalInvoice(
-            "sample.invoice_feb", 71, "posted", "out_invoice", "2026/02/14"
+            "__import__.invoice_feb", 71, "posted", "out_invoice", "2026/02/14"
         )
     elif change == "invoice_external_unqualified":
         invoices[0] = OriginalInvoice(
@@ -316,20 +325,20 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
         )
     elif change == "duplicate_invoice_target":
         invoices[1] = OriginalInvoice(
-            "sample.invoice_mar", 71, "posted", "out_invoice", "2026-03-14"
+            "__import__.invoice_mar", 71, "posted", "out_invoice", "2026-03-14"
         )
     elif change == "fully_delivered":
         lines[0] = OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             "4",
             "4",
             "4",
-            (OriginalMove("sample.move_a", 61, "4"),),
+            (OriginalMove("__import__.move_a", 61, "4"),),
             lines[0].invoice_items,
         )
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
@@ -339,60 +348,60 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
         )
     elif change == "zero_delivered":
         lines[0] = OriginalSaleLine(
-            "sample.line_a", 41, "4", "0", "4", (), lines[0].invoice_items
+            "__import__.line_a", 41, "4", "0", "4", (), lines[0].invoice_items
         )
         lines[1] = OriginalSaleLine(
-            "sample.line_b", 42, "3", "0", "3", (), lines[1].invoice_items
+            "__import__.line_b", 42, "3", "0", "3", (), lines[1].invoice_items
         )
     elif change == "over_ordered":
         lines[0] = OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             "4",
             "5",
             "4",
-            (OriginalMove("sample.move_a", 61, "5"),),
+            (OriginalMove("__import__.move_a", 61, "5"),),
             lines[0].invoice_items,
         )
     elif change == "item_total":
         lines[0] = OriginalSaleLine(
-            "sample.line_a", 41, "4", "2", "3", lines[0].moves, lines[0].invoice_items
+            "__import__.line_a", 41, "4", "2", "3", lines[0].moves, lines[0].invoice_items
         )
     elif change == "move_total":
         lines[0] = OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             "4",
             "2",
             "4",
-            (OriginalMove("sample.move_a", 61, "1"),),
+            (OriginalMove("__import__.move_a", 61, "1"),),
             lines[0].invoice_items,
         )
     elif change == "missing_items":
-        lines[1] = OriginalSaleLine("sample.line_b", 42, "3", "3", "3", lines[1].moves, ())
+        lines[1] = OriginalSaleLine("__import__.line_b", 42, "3", "3", "3", lines[1].moves, ())
     elif change == "duplicate_item":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_a1", 81, "3"),),
+            (OriginalInvoiceItem("__import__.item_a1", 81, "3"),),
         )
     elif change == "duplicate_move":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
-            (OriginalMove("sample.move_a", 61, "3"),),
+            (OriginalMove("__import__.move_a", 61, "3"),),
             lines[1].invoice_items,
         )
     elif change == "duplicate_line_target":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             41,
             "3",
             "3",
@@ -406,7 +415,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
         )
     elif change == "move_external_unqualified":
         lines[0] = OriginalSaleLine(
-            "sample.line_a",
+            "__import__.line_a",
             41,
             "4",
             "2",
@@ -416,63 +425,63 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
         )
     elif change == "bool_item_quantity":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_b", 83, True),),
+            (OriginalInvoiceItem("__import__.item_b", 83, True),),
         )
     elif change == "float_item_quantity":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_b", 83, 3.0),),
+            (OriginalInvoiceItem("__import__.item_b", 83, 3.0),),
         )
     elif change == "nan_item_quantity":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_b", 83, "NaN"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "NaN"),),
         )
     elif change == "infinite_item_quantity":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_b", 83, "Infinity"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "Infinity"),),
         )
     elif change == "negative_item_quantity":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_b", 83, "-3"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "-3"),),
         )
     elif change == "zero_item_quantity":
         lines[1] = OriginalSaleLine(
-            "sample.line_b",
+            "__import__.line_b",
             42,
             "3",
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("sample.item_b", 83, "0"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "0"),),
         )
     elif change == "bool_company":
         overrides["company"] = True
@@ -488,6 +497,41 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
         overrides["currency"] = 0
     elif change == "unqualified_order_external_id":
         overrides["external_id"] = "order"
+    elif change == "order_external_without_import_prefix":
+        overrides["external_id"] = "sample.order"
+    elif change == "order_external_with_dot_in_name":
+        overrides["external_id"] = "__import__.order.v2"
+    elif change == "order_external_non_ascii":
+        overrides["external_id"] = "__import__.pesanan_\u00e9"
+    elif change == "order_external_too_long":
+        overrides["external_id"] = "__import__." + "a" * 240
+    elif change == "line_external_without_import_prefix":
+        lines[0] = OriginalSaleLine(
+            "line_a", 41, "4", "2", "4", lines[0].moves, lines[0].invoice_items
+        )
+    elif change == "invoice_external_without_import_prefix":
+        invoices[0] = OriginalInvoice(
+            "invoice_feb", 71, "posted", "out_invoice", "2026-02-14"
+        )
+    elif change == "two_moves_on_one_line":
+        lines[0] = OriginalSaleLine(
+            "__import__.line_a",
+            41,
+            "4",
+            "2",
+            "4",
+            (
+                OriginalMove("__import__.move_a", 61, "1"),
+                OriginalMove("__import__.move_a2", 63, "1"),
+            ),
+            lines[0].invoice_items,
+        )
+    elif change == "future_invoice_date":
+        invoices[1] = OriginalInvoice(
+            "__import__.invoice_mar", 72, "posted", "out_invoice", "2999-03-14"
+        )
+    elif change == "future_order_date":
+        order["date_order"] = "2999-01-10 09:30:00"
     with pytest.raises(MigrationError):
         _run(
             order=order,
@@ -584,7 +628,7 @@ def test_a_sealed_receipt_must_match_the_source_evidence():
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("name", "sample.other"),
+        ("name", "__import__.other"),
         ("company_id", 9),
         ("source_state", "sale"),
         ("order_record_id", 99),
@@ -627,7 +671,7 @@ def test_an_unsupported_route_fails_closed_with_the_target_reason():
 
 def test_an_original_identity_that_drifts_before_the_call_is_refused():
     target = SimulatedTarget()
-    target.aliases["account.move"]["sample.invoice_mar"] = 999
+    target.aliases["account.move"]["__import__.invoice_mar"] = 999
     with pytest.raises(MigrationError, match="account.move external ID"):
         restore_closed_sale_origins(target, _evidence())
     assert target.calls == []
@@ -640,13 +684,45 @@ def test_an_identity_that_drifts_during_the_call_is_refused_after_it():
 
     def drifting_call(company, model, method, body, key=None):
         rid = original(company, model, method, body, key)
-        target.aliases["stock.move"]["sample.move_b"] = 998
+        target.aliases["stock.move"]["__import__.move_b"] = 998
         return rid
 
     target.call = drifting_call
     with pytest.raises(MigrationError, match="stock.move external ID"):
         restore_closed_sale_origins(target, evidence)
     assert len(target.calls) == 1
+
+
+def test_each_quantity_is_serialized_as_plain_decimal_text():
+    # The native route parses plain decimals; exponent notation would be refused.
+    evidence = _run(
+        lines=[
+            OriginalSaleLine(
+                "__import__.line_a",
+                41,
+                "4",
+                "0.00000001",
+                "4",
+                (OriginalMove("__import__.move_a", 61, "0.00000001"),),
+                (OriginalInvoiceItem("__import__.item_a1", 81, "4"),),
+            ),
+            OriginalSaleLine(
+                "__import__.line_b",
+                42,
+                "3",
+                "2",
+                "3",
+                (OriginalMove("__import__.move_b", 62, "2"),),
+                (OriginalInvoiceItem("__import__.item_b", 83, "3"),),
+            ),
+        ]
+    )
+    first = evidence["lines"][0]
+    assert first["ordered"] == "4"
+    assert first["delivered"] == "0.00000001"
+    assert first["invoiced"] == "4"
+    assert first["moves"][0]["quantity"] == "0.00000001"
+    assert first["invoice_items"][0]["quantity"] == "4"
 
 
 def test_tampered_evidence_is_refused_before_any_call():
