@@ -1,5 +1,7 @@
 # ERPForAll migration tools
 
+[ERPForAll website](https://erfora.org/) · [Evaluate ERPForAll](https://erfora.org/#evaluate) · [Framework documentation](https://indoerp.github.io/ERPForAll/en/)
+
 Migration Studio, its built-in read-only MCP server, [data connectors](docs/native-connectors.md) and the streaming CSV runner are native Rust applications. For single-company imports, [native delivery](docs/native-delivery.md) handles extraction, mapping, local QA, authorized creation and read-back in Rust. The Python engine continues to support YAML plans and specialized workflows. It moves data from Odoo, SAP S/4HANA, Oracle Fusion Cloud ERP and Microsoft Dynamics 365 Finance & Operations into ERPForAll. The load plan defines its source, target, company mapping, cutoff and field mappings in YAML. ERPForAll receives writes through authenticated JSON-2 calls and its native workflows.
 
 ## Design a migration
