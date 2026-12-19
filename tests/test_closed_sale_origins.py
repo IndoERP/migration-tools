@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import replace
 
 import pytest
 
@@ -14,18 +15,20 @@ from erp_migrate.closed_sale_origins import (
     closed_sale_origins,
     restore_closed_sale_origins,
 )
-from erp_migrate.mapping import MigrationError
+from erp_migrate.mapping import MigrationError, digest
 
 COMPANY = 3
 ORDER_ID = 31
 PARTNER = 7
 CURRENCY = 4
+FEB = "__import__.invoice_feb"
+MAR = "__import__.invoice_mar"
 ALIASES = {
     "sale.order": {"__import__.order": ORDER_ID},
     "sale.order.line": {"__import__.line_a": 41, "__import__.line_b": 42},
     "stock.picking": {"__import__.transfer": 51},
     "stock.move": {"__import__.move_a": 61, "__import__.move_b": 62},
-    "account.move": {"__import__.invoice_feb": 71, "__import__.invoice_mar": 72},
+    "account.move": {FEB: 71, MAR: 72},
     "account.move.line": {
         "__import__.item_a1": 81,
         "__import__.item_a2": 82,
@@ -53,8 +56,8 @@ def _lines():
             invoiced="4",
             moves=(OriginalMove("__import__.move_a", 61, "2"),),
             invoice_items=(
-                OriginalInvoiceItem("__import__.item_a1", 81, "2"),
-                OriginalInvoiceItem("__import__.item_a2", 82, "2"),
+                OriginalInvoiceItem("__import__.item_a1", 81, "2", FEB),
+                OriginalInvoiceItem("__import__.item_a2", 82, "2", MAR),
             ),
         ),
         OriginalSaleLine(
@@ -64,7 +67,7 @@ def _lines():
             delivered="3",
             invoiced="3",
             moves=(OriginalMove("__import__.move_b", 62, "3"),),
-            invoice_items=(OriginalInvoiceItem("__import__.item_b", 83, "3"),),
+            invoice_items=(OriginalInvoiceItem("__import__.item_b", 83, "3", MAR),),
         ),
     ]
 
@@ -109,6 +112,21 @@ def _evidence(**overrides):
     return _run(**overrides)
 
 
+def test_partial_delivery_is_checked_per_line_without_rounding_across_units():
+    short, full = _lines()
+    large = "1" + "0" * 28
+    full = replace(
+        full,
+        ordered=large,
+        delivered=large,
+        invoiced=large,
+        moves=(replace(full.moves[0], quantity=large),),
+        invoice_items=(replace(full.invoice_items[0], quantity=large),),
+    )
+    rows = _run(lines=[short, full])["lines"]
+    assert [row["delivered"] for row in rows] == ["2", large]
+
+
 def test_two_lines_partial_delivery_and_two_periods_produce_the_full_evidence():
     evidence = _evidence()
     assert evidence["model"] == "sale.order"
@@ -127,6 +145,11 @@ def test_two_lines_partial_delivery_and_two_periods_produce_the_full_evidence():
         [62],
     ]
     assert [len(line["invoice_items"]) for line in evidence["lines"]] == [2, 1]
+    assert [
+        (item["item_id"], item["invoice_external_id"])
+        for line in evidence["lines"]
+        for item in line["invoice_items"]
+    ] == [(81, FEB), (82, MAR), (83, MAR)]
     assert [i["move_id"] for i in evidence["invoices"]] == [71, 72]
     assert [i["invoice_date"] for i in evidence["invoices"]] == [
         "2026-02-14",
@@ -136,6 +159,33 @@ def test_two_lines_partial_delivery_and_two_periods_produce_the_full_evidence():
         {"external_id": "__import__.transfer", "picking_id": 51}
     ]
     assert _evidence()["digest"] == evidence["digest"]
+
+
+@pytest.mark.parametrize("parent", [None, "", "invoice_feb", "__import__.other"])
+def test_each_item_must_name_a_listed_invoice(parent):
+    lines = _lines()
+    item = replace(lines[1].invoice_items[0], invoice_external_id=parent)
+    lines[1] = replace(lines[1], invoice_items=(item,))
+    with pytest.raises(MigrationError, match="identify a listed invoice"):
+        _run(lines=lines)
+
+
+def test_an_invoice_without_items_is_rejected():
+    lines = _lines()
+    feb, mar = lines[0].invoice_items
+    lines[0] = replace(lines[0], invoice_items=(replace(feb, invoice_external_id=MAR), mar))
+    with pytest.raises(MigrationError, match="must have an attributed item"):
+        _run(lines=lines)
+
+
+def test_swapping_equal_items_between_months_changes_the_digest():
+    lines = _lines()
+    feb, mar = lines[0].invoice_items
+    lines[0] = replace(
+        lines[0],
+        invoice_items=(replace(feb, invoice_external_id=MAR), replace(mar, invoice_external_id=FEB)),
+    )
+    assert _run(lines=lines)["digest"] != _evidence()["digest"]
 
 
 def test_the_digest_is_independent_of_the_order_of_lines_moves_and_invoices():
@@ -180,8 +230,8 @@ def test_the_digest_binds_every_original_link_and_header_fact(change):
             "4",
             lines[0].moves,
             (
-                OriginalInvoiceItem("__import__.item_a1", 81, "2"),
-                OriginalInvoiceItem("__import__.item_a3", 84, "2"),
+                OriginalInvoiceItem("__import__.item_a1", 81, "2", FEB),
+                OriginalInvoiceItem("__import__.item_a3", 84, "2", MAR),
             ),
         )
     elif change == "move_external_id":
@@ -387,7 +437,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_a1", 81, "3"),),
+            (OriginalInvoiceItem("__import__.item_a1", 81, "3", FEB),),
         )
     elif change == "duplicate_move":
         lines[1] = OriginalSaleLine(
@@ -431,7 +481,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_b", 83, True),),
+            (OriginalInvoiceItem("__import__.item_b", 83, True, MAR),),
         )
     elif change == "float_item_quantity":
         lines[1] = OriginalSaleLine(
@@ -441,7 +491,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_b", 83, 3.0),),
+            (OriginalInvoiceItem("__import__.item_b", 83, 3.0, MAR),),
         )
     elif change == "nan_item_quantity":
         lines[1] = OriginalSaleLine(
@@ -451,7 +501,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_b", 83, "NaN"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "NaN", MAR),),
         )
     elif change == "infinite_item_quantity":
         lines[1] = OriginalSaleLine(
@@ -461,7 +511,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_b", 83, "Infinity"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "Infinity", MAR),),
         )
     elif change == "negative_item_quantity":
         lines[1] = OriginalSaleLine(
@@ -471,7 +521,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_b", 83, "-3"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "-3", MAR),),
         )
     elif change == "zero_item_quantity":
         lines[1] = OriginalSaleLine(
@@ -481,7 +531,7 @@ def test_ambiguous_unsupported_or_tampered_origins_are_rejected(change):
             "3",
             "3",
             lines[1].moves,
-            (OriginalInvoiceItem("__import__.item_b", 83, "0"),),
+            (OriginalInvoiceItem("__import__.item_b", 83, "0", MAR),),
         )
     elif change == "bool_company":
         overrides["company"] = True
@@ -550,6 +600,7 @@ class SimulatedTarget:
 
     def __init__(self):
         self.aliases = {model: dict(names) for model, names in ALIASES.items()}
+        self.item_parents = {81: 71, 82: 72, 83: 72}
         self.receipts = {}
         self.stored = {}
         self.calls = []
@@ -594,7 +645,11 @@ class SimulatedTarget:
         return rid
 
     def records(self, company, model, ids, fields):
-        assert company == COMPANY and model == RECEIPT_MODEL
+        assert company == COMPANY
+        if model == "account.move.line":
+            assert fields == ["move_id"]
+            return {item: {"move_id": self.item_parents[item]} for item in ids}
+        assert model == RECEIPT_MODEL
         rows = {}
         for rid in ids:
             row = dict(self.stored[rid])
@@ -614,6 +669,44 @@ def test_round_trip_restores_once_and_replays_to_the_same_receipt():
     keys = [key for _, _, key in target.calls]
     assert keys[0] != keys[1]
     assert all(body["evidence"] == evidence for _, body, _ in target.calls)
+
+
+def test_legacy_evidence_without_item_parents_cannot_be_replayed():
+    target = SimulatedTarget()
+    evidence = _evidence()
+    del evidence["lines"][0]["invoice_items"][0]["invoice_external_id"]
+    del evidence["digest"]
+    evidence["digest"] = digest(evidence)
+    with pytest.raises(MigrationError, match="identify a listed invoice"):
+        restore_closed_sale_origins(target, evidence)
+    assert target.calls == []
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_swapping_the_parents_of_equal_items_stops_before_the_write(replay):
+    target = SimulatedTarget()
+    evidence = _evidence()
+    if replay:
+        assert restore_closed_sale_origins(target, evidence) == 901
+    target.item_parents.update({81: 72, 82: 71})
+    with pytest.raises(MigrationError, match="different original invoice"):
+        restore_closed_sale_origins(target, evidence)
+    assert len(target.calls) == len(target.receipts) == int(replay)
+
+
+def test_item_parent_drift_is_detected_on_read_back():
+    target = SimulatedTarget()
+    original = target.call
+
+    def drifting_call(*args):
+        rid = original(*args)
+        target.item_parents.update({81: 72, 82: 71})
+        return rid
+
+    target.call = drifting_call
+    with pytest.raises(MigrationError, match="different original invoice"):
+        restore_closed_sale_origins(target, _evidence())
+    assert len(target.calls) == 1
 
 
 def test_a_sealed_receipt_must_match_the_source_evidence():
@@ -704,7 +797,7 @@ def test_each_quantity_is_serialized_as_plain_decimal_text():
                 "0.00000001",
                 "4",
                 (OriginalMove("__import__.move_a", 61, "0.00000001"),),
-                (OriginalInvoiceItem("__import__.item_a1", 81, "4"),),
+                (OriginalInvoiceItem("__import__.item_a1", 81, "4", FEB),),
             ),
             OriginalSaleLine(
                 "__import__.line_b",
@@ -713,7 +806,7 @@ def test_each_quantity_is_serialized_as_plain_decimal_text():
                 "2",
                 "3",
                 (OriginalMove("__import__.move_b", 62, "2"),),
-                (OriginalInvoiceItem("__import__.item_b", 83, "3"),),
+                (OriginalInvoiceItem("__import__.item_b", 83, "3", MAR),),
             ),
         ]
     )

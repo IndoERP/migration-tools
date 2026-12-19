@@ -43,6 +43,7 @@ class OriginalInvoiceItem:
     external_id: str
     target_id: int
     quantity: str
+    invoice_external_id: str
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,20 @@ def _unique_bindings(bindings, what):
         raise MigrationError(f"{what} may be attributed only once")
 
 
+def _item_parents(evidence):
+    invoices = {row["external_id"]: row["move_id"] for row in evidence["invoices"]}
+    parents = {}
+    for line in evidence["lines"]:
+        for item in line["invoice_items"]:
+            alias = item.get("invoice_external_id")
+            if not _import_identity(alias) or alias not in invoices:
+                raise MigrationError("Every invoice item must identify a listed invoice")
+            parents[item["item_id"]] = invoices[alias]
+    if set(parents.values()) != set(invoices.values()):
+        raise MigrationError("Every listed invoice must have an attributed item")
+    return parents
+
+
 def closed_sale_origins(
     order,
     lines,
@@ -191,8 +206,8 @@ def closed_sale_origins(
     line_bindings = []
     item_bindings = []
     move_bindings = []
-    total_ordered = Decimal(0)
-    total_delivered = Decimal(0)
+    shipped = False
+    outstanding = False
     for line in lines:
         _bound(line, OriginalSaleLine, "sale line")
         ordered = _decimal(line.ordered, "ordered quantity", positive=True)
@@ -210,7 +225,14 @@ def closed_sale_origins(
             _bound(item, OriginalInvoiceItem, "invoice item")
             quantity = _decimal(item.quantity, "invoice item quantity", positive=True)
             invoiced_total += quantity
-            items.append((item.target_id, item.external_id, quantity))
+            items.append(
+                {
+                    "external_id": item.external_id,
+                    "item_id": item.target_id,
+                    "quantity": _wire(quantity),
+                    "invoice_external_id": item.invoice_external_id,
+                }
+            )
             item_bindings.append((item.external_id, item.target_id))
         if invoiced_total != invoiced:
             raise MigrationError("A line's invoice items do not total its invoiced quantity")
@@ -227,8 +249,9 @@ def closed_sale_origins(
         if delivered_total != delivered:
             raise MigrationError("A line's delivery moves do not total its delivered quantity")
         line_bindings.append((line.external_id, line.target_id))
-        total_ordered += ordered
-        total_delivered += delivered
+        # Lines can use different units. A partial delivery requires both facts.
+        shipped |= delivered > 0
+        outstanding |= delivered < ordered
         line_rows.append(
             {
                 "external_id": line.external_id,
@@ -240,13 +263,10 @@ def closed_sale_origins(
                     {"external_id": xid, "move_id": mid, "quantity": _wire(qty)}
                     for mid, xid, qty in sorted(moves)
                 ],
-                "invoice_items": [
-                    {"external_id": xid, "item_id": iid, "quantity": _wire(qty)}
-                    for iid, xid, qty in sorted(items)
-                ],
+                "invoice_items": sorted(items, key=lambda row: row["item_id"]),
             }
         )
-    if not Decimal(0) < total_delivered < total_ordered:
+    if not shipped or not outstanding:
         raise MigrationError("A closed sale restores only a partially delivered order")
     _unique_bindings(line_bindings, "A sale line")
     _unique_bindings(item_bindings, "An original invoice item")
@@ -298,6 +318,7 @@ def closed_sale_origins(
         ],
         "invoices": sorted(invoice_rows, key=lambda row: row["move_id"]),
     }
+    _item_parents(evidence)
     evidence["digest"] = digest(evidence)
     return evidence
 
@@ -326,12 +347,15 @@ def _expected_targets(evidence):
     }
 
 
-def _verify_targets(target, company, evidence):
+def _verify_targets(target, company, evidence, parents):
     for model, expected in _expected_targets(evidence).items():
         if target.ids(company, model, list(expected)) != expected:
             raise MigrationError(
                 f"An original {model} external ID does not match its verified target"
             )
+    rows = target.records(company, "account.move.line", list(parents), ["move_id"])
+    if any(rows[item]["move_id"] != invoice for item, invoice in parents.items()):
+        raise MigrationError("An invoice item belongs to a different original invoice")
 
 
 def restore_closed_sale_origins(target, evidence):
@@ -344,6 +368,7 @@ def restore_closed_sale_origins(target, evidence):
     body = {key: value for key, value in evidence.items() if key != "digest"}
     if digest(body) != evidence["digest"]:
         raise MigrationError("Closed sale evidence differs from its validated digest")
+    parents = _item_parents(evidence)
     fields = target.fields(company, RECEIPT_MODEL)
     missing = [name for name in RECEIPT_FIELDS if name not in fields]
     if missing:
@@ -351,7 +376,7 @@ def restore_closed_sale_origins(target, evidence):
             "This target cannot verify closed sale receipts; missing fields: "
             + ", ".join(missing)
         )
-    _verify_targets(target, company, evidence)
+    _verify_targets(target, company, evidence, parents)
     rid = target.call(
         company,
         RECEIPT_MODEL,
@@ -363,7 +388,7 @@ def restore_closed_sale_origins(target, evidence):
     )
     if type(rid) is not int or rid <= 0:
         raise MigrationError("Invalid closed sale receipt")
-    _verify_targets(target, company, evidence)
+    _verify_targets(target, company, evidence, parents)
     row = target.records(company, RECEIPT_MODEL, [rid], list(RECEIPT_FIELDS))[rid]
     expected = {
         "name": evidence["external_id"],
