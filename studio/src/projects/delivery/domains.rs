@@ -91,6 +91,9 @@ pub(super) fn evidence_groups(domain: &str) -> &'static [EvidenceGroup] {
                 &[
                     ("bank_revisions", "Bank revisions"),
                     ("open_bank_lines", "Open bank lines"),
+                    ("allocations", "Active destination allocations"),
+                    ("groups", "Full reconciliation groups"),
+                    ("removed_allocations", "Removed destination allocations"),
                     ("open_expense_bills", "Open source bills"),
                     ("efa_paid_bills", "Paid destination bills"),
                     ("reopened_pairs", "Reopened bill and expense pairs"),
@@ -539,6 +542,22 @@ mod tests {
         report["attribution"]["net"] = json!(1);
         report["domain"] = json!("approvals");
         assert!(parse("approvals", report.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn bank_allocations_are_ledger_evidence_only() {
+        let mut report = json!({"domain":"ledger","status":"differences","processed":8,"exceptions":1,
+            "evidence":{"allocations":3,"groups":2,"removed_allocations":0}});
+        let counts = parse("ledger", report.to_string().as_bytes()).unwrap();
+        assert_eq!(counts.exceptions, 1);
+        assert_eq!(counts.evidence["allocations"], 3);
+        assert_eq!(counts.evidence["groups"], 2);
+        assert_eq!(counts.evidence["removed_allocations"], 0);
+        report["domain"] = json!("approvals");
+        assert!(parse("approvals", report.to_string().as_bytes()).is_err());
+        report["domain"] = json!("ledger");
+        report["evidence"]["groups"] = json!("private");
+        assert!(parse("ledger", report.to_string().as_bytes()).is_err());
     }
 
     #[test]
