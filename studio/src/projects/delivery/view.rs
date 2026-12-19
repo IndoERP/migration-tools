@@ -1181,7 +1181,7 @@ impl Delivery {
                 let primary=archive && !busy && self.setup.as_ref().is_some_and(|s|s.verifier.is_some());
                 ui.horizontal(|ui|{
                     ui.vertical(|ui|{
-                        ui.set_width(ui.available_width()-if primary {251.}else{0.});
+                        ui.set_width(ui.available_width()-if primary {284.}else{0.});
                         caption(ui,section);
                         ui.add(Label::new(RichText::new(&title).font(heading(22.))).truncate()).on_hover_text(&title);
                     });
